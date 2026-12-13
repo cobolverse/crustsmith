@@ -80,6 +80,12 @@ pub struct Cobsmith {
     tables: bool,
     /// file I/O + SORT enabled
     files: bool,
+    /// REDEFINES overlay groups enabled
+    redefines: bool,
+    /// level-88 condition names enabled
+    conditions: bool,
+    /// SD records / SORT ... USING/GIVING enabled
+    sort: bool,
     /// coverage-guided statement mix (bias toward rarely generated kinds)
     coverage: bool,
     kind_counts: Vec<i32>,
@@ -107,7 +113,16 @@ pub struct Cobsmith {
 }
 
 impl Cobsmith {
-    pub fn new(seed: u64, statements: i32, tables: bool, files: bool, coverage: bool) -> Self {
+    pub fn new(
+        seed: u64,
+        statements: i32,
+        tables: bool,
+        files: bool,
+        redefines: bool,
+        conditions: bool,
+        sort: bool,
+        coverage: bool,
+    ) -> Self {
         Cobsmith {
             rng: StdRng::seed_from_u64(seed),
             budget: statements,
@@ -120,6 +135,9 @@ impl Cobsmith {
             used: HashSet::new(),
             tables,
             files,
+            redefines,
+            conditions,
+            sort,
             coverage,
             kind_counts: vec![0; KINDS.len()],
             conds: Vec::new(),
@@ -415,6 +433,9 @@ impl Cobsmith {
     /// A group whose numeric field is redefined as an alphanumeric field
     /// (REDEFINES) -- both views are then usable as ordinary variables.
     fn add_redefines_group(&mut self) {
+        if !self.redefines {
+            return;
+        }
         if !self.rng.random_bool(0.6) {
             return;
         }
@@ -477,6 +498,9 @@ impl Cobsmith {
 
     /// Attach 0-2 level-88 condition names to plain numeric variables.
     fn add_condition_names(&mut self) {
+        if !self.conditions {
+            return;
+        }
         let n = self.num.len();
         if n == 0 || !self.rng.random_bool(0.7) {
             return;
@@ -1132,7 +1156,7 @@ impl Cobsmith {
 
     /// SORT: populate an input file, then sort it into an output file.
     fn s_sort(&mut self, top: bool) {
-        if !self.files {
+        if !self.files || !self.sort {
             return self.s_move(top);
         }
         let (s_file, s_rec) = (self.s_file.clone(), self.s_rec.clone());
@@ -1237,18 +1261,20 @@ impl Cobsmith {
                 "           SELECT {} ASSIGN TO \"{}.DAT\".",
                 self.file_id, self.pid
             ));
-            out.push(format!(
-                "           SELECT {} ASSIGN TO \"{}S.SRT\".",
-                self.s_file, self.pid
-            ));
-            out.push(format!(
-                "           SELECT {} ASSIGN TO \"{}IN.DAT\".",
-                self.s_in, self.pid
-            ));
-            out.push(format!(
-                "           SELECT {} ASSIGN TO \"{}OUT.DAT\".",
-                self.s_out, self.pid
-            ));
+            if self.sort {
+                out.push(format!(
+                    "           SELECT {} ASSIGN TO \"{}S.SRT\".",
+                    self.s_file, self.pid
+                ));
+                out.push(format!(
+                    "           SELECT {} ASSIGN TO \"{}IN.DAT\".",
+                    self.s_in, self.pid
+                ));
+                out.push(format!(
+                    "           SELECT {} ASSIGN TO \"{}OUT.DAT\".",
+                    self.s_out, self.pid
+                ));
+            }
             out.push("       DATA DIVISION.".to_string());
             out.push("       FILE SECTION.".to_string());
             out.push(format!("       FD {}.", self.file_id));
@@ -1257,12 +1283,14 @@ impl Cobsmith {
                 self.file_rec,
                 self.rng.random_range(10..31)
             ));
-            out.push(format!("       SD {}.", self.s_file));
-            out.push(format!("       01 {} PIC X({}).", self.s_rec, 20));
-            out.push(format!("       FD {}.", self.s_in));
-            out.push(format!("       01 {} PIC X({}).", self.s_in_rec, 20));
-            out.push(format!("       FD {}.", self.s_out));
-            out.push(format!("       01 {} PIC X({}).", self.s_out_rec, 20));
+            if self.sort {
+                out.push(format!("       SD {}.", self.s_file));
+                out.push(format!("       01 {} PIC X({}).", self.s_rec, 20));
+                out.push(format!("       FD {}.", self.s_in));
+                out.push(format!("       01 {} PIC X({}).", self.s_in_rec, 20));
+                out.push(format!("       FD {}.", self.s_out));
+                out.push(format!("       01 {} PIC X({}).", self.s_out_rec, 20));
+            }
         } else {
             out.push("       DATA DIVISION.".to_string());
         }
@@ -1550,7 +1578,7 @@ mod tests {
     use super::*;
 
     fn gen(seed: u64, stmts: i32) -> String {
-        let mut g = Cobsmith::new(seed, stmts, true, true, true);
+        let mut g = Cobsmith::new(seed, stmts, true, true, true, true, true, true);
         let tail = g.rand_tail();
         let pid = format!("COBRAND-{:08}-{}", seed, tail);
         g.generate(&pid, &format!("test seed={}", seed))

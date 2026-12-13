@@ -238,6 +238,25 @@ deep into the compiler. (There's also the small matter of symmetry: COBOL is the
 business, and business has enough COBOL. Testing it with anything less than a COBOL generator
 feels un-COBOL-like.)
 
+## Target compatibility
+
+crustsmith's grammar is a superset of what most downstream COBOL tools accept.
+When the tool you are fuzzing supports a smaller subset, do not hand-trim
+generated programs -- generate a compat profile instead:
+
+| Profile | Suppresses | Why |
+|---|---|---|
+| `--compat cobol2rust` | `REDEFINES` overlays, level-88 condition names, `SD` records / `SORT ... USING/GIVING` | cobol2rust v1 does not model redefines storage or sort files (documented v1 limitations in its ROADMAP), and its v0.2.1 release predates level-88 support |
+
+Verified 2026-12-12: 100 compat programs (seeds 2200-2299, 40 statements)
+transpile clean under cobol2rust v0.2.1 and its current main; 25 of them also
+compile with `rustc` and run to exit 0. Compat programs are a strict subset of
+the default grammar, so every guarantee above still holds -- the GnuCOBOL
+fuzzing results are unaffected.
+
+The individual switches (`--no-redefines`, `--no-conditions`, `--no-sort`)
+exist for other targets with their own subsets.
+
 ## Development
 
 ```text

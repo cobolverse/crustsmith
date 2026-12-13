@@ -363,7 +363,7 @@ fn main() {
         let stmts = rng.random_range(20..80) as i32;
         let tables = rng.random_bool(0.8);
         let files = rng.random_bool(0.85);
-        let mut gen = Cobsmith::new(seed, stmts, tables, files, true);
+        let mut gen = Cobsmith::new(seed, stmts, tables, files, true, true, true, true);
         let tail = gen.rand_tail();
         let pid = format!("COBRAND-{:08}-{}", seed, tail);
         let text = gen.generate(&pid, &format!("crustsmith fuzz seed={} stmts={} files={}", seed, stmts, files));

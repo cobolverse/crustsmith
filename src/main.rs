@@ -32,6 +32,11 @@ Options:
       --outdir <DIR>      write programs to files in this directory
       --no-tables         do not generate tables / VARYING loops
       --no-files          do not generate file I/O / SORT statements
+      --no-redefines      do not generate REDEFINES overlay groups
+      --no-conditions     do not generate level-88 condition names
+      --no-sort           do not generate SD records / SORT statements
+      --compat <NAME>     compatibility profile for a downstream consumer;
+                          'cobol2rust' = --no-redefines --no-conditions --no-sort
       --no-coverage       disable coverage-guided statement weighting
       --check             run structural validation and report it
       --prefix <PREFIX>   PROGRAM-ID prefix (default COBRAND)
@@ -46,6 +51,10 @@ fn main() {
     let mut outdir: Option<PathBuf> = None;
     let mut no_tables = false;
     let mut no_files = false;
+    let mut no_redefines = false;
+    let mut no_conditions = false;
+    let mut no_sort = false;
+    let mut compat: Option<String> = None;
     let mut no_coverage = false;
     let mut check = false;
     let mut prefix = "COBRAND".to_string();
@@ -75,6 +84,13 @@ fn main() {
             }
             "--no-tables" => no_tables = true,
             "--no-files" => no_files = true,
+            "--no-redefines" => no_redefines = true,
+            "--no-conditions" => no_conditions = true,
+            "--no-sort" => no_sort = true,
+            "--compat" => {
+                compat = Some(args.get(i + 1).expect("--compat needs a value").clone());
+                i += 1;
+            }
             "--no-coverage" => no_coverage = true,
             "--check" => check = true,
             "--prefix" => {
@@ -90,12 +106,36 @@ fn main() {
         i += 1;
     }
 
+    if let Some(c) = compat.as_deref() {
+        match c {
+            "cobol2rust" => {
+                no_redefines = true;
+                no_conditions = true;
+                no_sort = true;
+            }
+            other => {
+                eprintln!("unknown --compat profile: {}", other);
+                eprintln!("available profiles: cobol2rust");
+                std::process::exit(2);
+            }
+        }
+    }
+
     let base_seed = seed.unwrap_or_else(random_base_seed);
     let mut check_fails = 0usize;
 
     for idx in 0..programs {
         let s = base_seed + idx;
-        let mut gen = Cobsmith::new(s, statements, !no_tables, !no_files, !no_coverage);
+        let mut gen = Cobsmith::new(
+            s,
+            statements,
+            !no_tables,
+            !no_files,
+            !no_redefines,
+            !no_conditions,
+            !no_sort,
+            !no_coverage,
+        );
         let tail = gen.rand_tail();
         let pid = format!("{}-{:08}-{}", prefix, s, tail);
         let text = gen.generate(&pid, &format!("crustsmith seed={}", s));
