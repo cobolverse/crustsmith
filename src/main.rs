@@ -5,7 +5,7 @@
 //!   crustsmith --seed 7 --statements 60 --check
 //!   crustsmith --programs 100 --outdir out/
 
-use crustsmith::{check_program, Cobsmith, Dialect, Feature};
+use crustsmith::{check_program, Cobsmith, Dialect, Feature, Profile};
 use std::fs;
 use std::path::PathBuf;
 
@@ -42,7 +42,8 @@ Options:
       --compat <NAME>     compatibility profile for a downstream consumer;
                           'cobol2rust' = --no-redefines --no-conditions
                           --no-sort --no-binary --no-group-occurs --no-calls
-                          --no-class-names
+                          --no-class-names; 'ferrobol' = ferrobol's subset
+                          (see README: Target compatibility)
       --no-coverage       disable coverage-guided statement weighting
       --check             run structural validation and report it
       --prefix <PREFIX>   PROGRAM-ID prefix (default COBRAND)
@@ -129,16 +130,18 @@ fn main() {
     }
 
     if let Some(c) = compat.as_deref() {
-        match c {
-            "cobol2rust" => {
-                no_redefines = true;
-                no_conditions = true;
-                no_sort = true;
-                omit.extend([Feature::Binary, Feature::GroupOccurs, Feature::Calls, Feature::ClassNames]);
+        match Profile::compat(c) {
+            Some(p) => {
+                no_tables |= !p.tables;
+                no_files |= !p.files;
+                no_redefines |= !p.redefines;
+                no_conditions |= !p.conditions;
+                no_sort |= !p.sort;
+                omit.extend(p.omit);
             }
-            other => {
-                eprintln!("unknown --compat profile: {}", other);
-                eprintln!("available profiles: cobol2rust");
+            None => {
+                eprintln!("unknown --compat profile: {}", c);
+                eprintln!("available profiles: {}", Profile::NAMES.join(", "));
                 std::process::exit(2);
             }
         }

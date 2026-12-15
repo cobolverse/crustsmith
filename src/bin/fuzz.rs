@@ -12,39 +12,15 @@
 //! neither is set, `cobc` must be on PATH. --std is forwarded to cobc as
 //! -std=<dialect> (e.g. cobol2002, cobol2014, ibm-mfe, default).
 
+use crustsmith::exec::run_with_timeout;
+use crustsmith::reduce::minimize;
 use crustsmith::{check_program, Cobsmith, Dialect};
 use rand::{Rng, SeedableRng};
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
-
-fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
-    use std::sync::{Arc, Mutex};
-    let child = Arc::new(Mutex::new(Some(cmd.spawn()?)));
-    let c2 = Arc::clone(&child);
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut g = c2.lock().unwrap();
-        let out = g.take().unwrap().wait_with_output();
-        let _ = tx.send(out);
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(r) => r,
-        Err(_) => {
-            if let Ok(mut g) = child.lock() {
-                if let Some(c) = g.as_mut() {
-                    let _ = c.kill();
-                }
-            }
-            Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
-        }
-    }
-}
 
 /// Which stage a program failed at, so minimization preserves the failure mode.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,14 +88,14 @@ impl Harness {
         for (k, v) in &self.env {
             c.env(k, v);
         }
-        c.stdout(Stdio::piped()).stderr(Stdio::piped());
         c.current_dir(&self.work);
         let out = run_with_timeout(&mut c, Duration::from_secs(120))
-            .map_err(|e| format!("compile timeout: {}", e))?;
-        if !out.status.success() {
-            let so = String::from_utf8_lossy(&out.stdout).to_string();
-            let se = String::from_utf8_lossy(&out.stderr).to_string();
-            return Err(format!("{}{}", so, se));
+            .map_err(|e| format!("cannot run cobc: {}", e))?;
+        if out.timed_out() {
+            return Err("compile timed out".to_string());
+        }
+        if !out.success() {
+            return Err(format!("{}{}", out.stdout_text(), out.stderr_text()));
         }
         Ok(())
     }
@@ -131,18 +107,11 @@ impl Harness {
         for (k, v) in &self.env {
             r.env(k, v);
         }
-        r.stdout(Stdio::piped()).stderr(Stdio::piped());
         r.current_dir(&self.work);
         match run_with_timeout(&mut r, Duration::from_secs(15)) {
-            Ok(out) => {
-                if out.status.success() {
-                    Ok(())
-                } else {
-                    let se = String::from_utf8_lossy(&out.stderr).to_string();
-                    Err(format!("exit {:?}: {}", out.status.code(), se))
-                }
-            }
-            Err(e) => Err(format!("run timeout: {}", e)),
+            Ok(out) if out.success() => Ok(()),
+            Ok(out) => Err(format!("{}: {}", out.describe(), out.stderr_text())),
+            Err(e) => Err(format!("cannot run program: {}", e)),
         }
     }
 
@@ -172,126 +141,6 @@ fn fails_like(h: &Harness, tag: &str, text: &str, mode: FailMode) -> bool {
     }
 }
 
-fn is_opener(head: &str, line: &str) -> bool {
-    match head {
-        "IF" | "EVALUATE" | "STRING" | "UNSTRING" | "READ" => true,
-        "PERFORM" => line.contains(" UNTIL ") || line.contains(" VARYING "),
-        _ => false,
-    }
-}
-
-fn is_closer(head: &str) -> bool {
-    matches!(
-        head,
-        "END-IF" | "END-PERFORM" | "END-EVALUATE" | "END-STRING" | "END-UNSTRING" | "END-READ"
-    )
-}
-
-/// Segment the PROCEDURE DIVISION body into top-level statement units,
-/// returning inclusive [start, end] line indices (absolute in `lines`).
-fn segment_procedure(lines: &[String]) -> Vec<(usize, usize)> {
-    let mut units = Vec::new();
-    let mut in_proc = false;
-    let mut depth = 0i32;
-    let mut start: Option<usize> = None;
-    for (i, raw) in lines.iter().enumerate() {
-        let s = raw.trim();
-        let su = s.to_ascii_uppercase();
-        if su.starts_with("PROCEDURE DIVISION") {
-            in_proc = true;
-            depth = 0;
-            start = None;
-            continue;
-        }
-        if su.starts_with("END PROGRAM") {
-            // the next program's divisions are not procedure statements
-            in_proc = false;
-            continue;
-        }
-        if !in_proc {
-            continue;
-        }
-        if s.is_empty() || s.starts_with("*>") {
-            continue;
-        }
-        let head = s
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('.')
-            .to_ascii_uppercase();
-        if start.is_none() {
-            start = Some(i);
-        }
-        let opener = is_opener(&head, &su);
-        let closer = is_closer(&head);
-        if opener {
-            depth += 1;
-        }
-        if closer {
-            depth -= 1;
-        }
-        let simple_end = s.trim_end().ends_with('.') && !opener && !closer;
-        if depth <= 0 && (closer || simple_end) {
-            units.push((start.unwrap(), i));
-            start = None;
-            depth = 0;
-        }
-    }
-    units
-}
-
-/// Greedily remove procedure units while the program still fails in `mode`.
-fn minimize(h: &Harness, text: &str, mode: FailMode) -> String {
-    let lines: Vec<String> = text.lines().map(String::from).collect();
-    let units = segment_procedure(&lines);
-    if units.is_empty() {
-        return text.to_string();
-    }
-    let mut removed = vec![false; lines.len()];
-    let mut counter = 0u64;
-    let mut budget = 400i32; // cap compile work
-    let mut improved = true;
-    while improved && budget > 0 {
-        improved = false;
-        for &(s, e) in &units.clone() {
-            if budget <= 0 {
-                break;
-            }
-            if (s..=e).any(|k| removed[k]) {
-                continue;
-            }
-            // tentatively remove this unit
-            for k in s..=e {
-                removed[k] = true;
-            }
-            let cand = render(&lines, &removed);
-            counter += 1;
-            budget -= 1;
-            let tag = format!("min{}", counter);
-            if fails_like(h, &tag, &cand, mode) {
-                improved = true; // keep it removed
-            } else {
-                for k in s..=e {
-                    removed[k] = false; // restore
-                }
-            }
-        }
-    }
-    render(&lines, &removed)
-}
-
-fn render(lines: &[String], removed: &[bool]) -> String {
-    let mut out = String::new();
-    for (i, l) in lines.iter().enumerate() {
-        if !removed[i] {
-            out.push_str(l);
-            out.push('\n');
-        }
-    }
-    out
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut n: usize = 100;
@@ -309,7 +158,10 @@ fn main() {
                 gnucobol_root = Some(args[i + 1].clone());
                 i += 2;
             }
-            "--known-bugs" => known_bugs = true,
+            "--known-bugs" => {
+                known_bugs = true;
+                i += 1;
+            }
             "--std" => {
                 std_flag = Some(args[i + 1].clone());
                 i += 2;
@@ -354,7 +206,11 @@ fn main() {
             }
         };
         println!("minimizing... (this compiles many candidate programs)");
-        let small = minimize(&h, &text, mode);
+        let mut k = 0u64;
+        let small = minimize(&text, 400, |cand| {
+            k += 1;
+            fails_like(&h, &format!("min{}", k), cand, mode)
+        });
         let out_path = Path::new(&f).with_extension("min.cbl");
         std::fs::write(&out_path, &small).expect("write min.cbl");
         let before = text.lines().count();
@@ -393,7 +249,11 @@ fn main() {
                 eprintln!("seed {} FAIL ({:?}): {}", seed, mode, detail.trim());
                 if !minimized_done {
                     eprintln!("minimizing seed {}...", seed);
-                    let small = minimize(&h, &text, mode);
+                    let mut k = 0u64;
+                    let small = minimize(&text, 400, |cand| {
+                        k += 1;
+                        fails_like(&h, &format!("min{}", k), cand, mode)
+                    });
                     let min_path = h.work.join(format!("{}.min.cbl", pid));
                     std::fs::write(&min_path, &small).expect("write min.cbl");
                     eprintln!("  minimal reproducer: {} ({} lines)", min_path.display(), small.lines().count());

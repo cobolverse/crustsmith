@@ -6,6 +6,9 @@
 //! type-consistent MOVEs, acyclic PERFORM graph). Output is fully controlled
 //! by the seed, so any failure reproduces.
 
+pub mod exec;
+pub mod reduce;
+
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::{HashMap, HashSet};
@@ -160,6 +163,11 @@ pub struct Cobsmith {
     s_out_rec: String,
     paras: Vec<String>,
     current_para: Option<String>,
+    /// array index -> the paragraph whose PERFORM VARYING loops walk it ("" is
+    /// the main line). One owner per table: a paragraph PERFORMed from inside
+    /// a loop must not run its own loop on the same subscript, or the caller's
+    /// loop reads one past the end of the table.
+    arr_owner: HashMap<usize, String>,
     dialect: Dialect,
     /// record pairs with identical layout, so `MOVE a TO b` is a safe group move
     records: Vec<(String, String)>,
@@ -192,6 +200,46 @@ pub enum Feature {
     Calls,
     /// SPECIAL-NAMES CLASS names and class conditions
     ClassNames,
+    /// Forms whose output the standard leaves to the implementation, so two
+    /// correct compilers may print different things: writing text into an
+    /// alphanumeric view of numeric storage (invalid numeric data), LOW- and
+    /// HIGH-VALUES (raw bytes on DISPLAY), binary items (digit count, and
+    /// whether the PICTURE or the storage bounds a size error), INSPECT tallying into an item
+    /// with decimals, arithmetic results too big for their receiver
+    /// (arithmetic gets ON SIZE ERROR), STRING / UNSTRING into their own
+    /// source, and table items that were never given a value (they are
+    /// zeroed first). Differential fuzzing turns these off.
+    ImplDefined,
+    /// ON SIZE ERROR phrases (written only when ImplDefined is off)
+    SizeError,
+    /// Running a COMPUTE ... ON SIZE ERROR before the first one in the source
+    /// has run (gcobol 15.2 dies with SIGSEGV). Without it, a program that has
+    /// one begins with a COMPUTE ... ON SIZE ERROR that runs first.
+    SizeErrorOrder,
+    /// A subtraction whose operand is a product with a compound factor
+    /// (`B - X * Y * Z`, `(A + B) * C - D`): gcobol 15.2 gets it wrong and
+    /// misses the size error. Without it, a COMPUTE expression with a binary
+    /// minus, a multiplication and three operators is drawn again.
+    ProductSubtraction,
+    /// DIVIDE ... GIVING ... REMAINDER. gcobol 15.2 takes a size error and
+    /// stores remainder 0 when the dividend is negative.
+    Remainder,
+    /// PROCEDURE DIVISION SECTIONs
+    Sections,
+    /// ALL "literal" (VALUE ALL, MOVE ALL, UNSTRING DELIMITED BY ALL) and
+    /// QUOTE / QUOTES
+    RareFiguratives,
+    /// Shorthand pictures and usages: `S999V99` (without it `S9(3)V99`) and
+    /// a bare `PACKED-DECIMAL` (without it `USAGE PACKED-DECIMAL`)
+    PicShorthand,
+    /// EXIT paragraphs: PERFORM ... THRU and GO TO
+    PerformThru,
+    /// END-STRING and END-UNSTRING (the statements are still written)
+    StringTerminators,
+    /// Negative numeric literals (`MOVE -5 TO X`, `VALUE -5`)
+    NegativeLiterals,
+    /// SET condition-name TO TRUE
+    SetToTrue,
 }
 
 /// Valid COBOL that a released compiler gets wrong. Off by default so a fuzz
@@ -201,6 +249,86 @@ pub enum Feature {
 ///   same source file, the caller's next COMPUTE dies with SIGSEGV. Splitting
 ///   the programs into two files works. Reproducer: tools/repro/initial-compute.cbl.
 pub const KNOWN_BUGS: &[&str] = &["gnucobol-3.1.2-initial-compute"];
+
+/// What a downstream compiler accepts: the generator switches it needs.
+/// `--compat <name>` on the CLI and `crustsmith-diff` both use these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub tables: bool,
+    pub files: bool,
+    pub redefines: bool,
+    pub conditions: bool,
+    pub sort: bool,
+    pub omit: Vec<Feature>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Profile { tables: true, files: true, redefines: true, conditions: true, sort: true, omit: Vec::new() }
+    }
+}
+
+impl Profile {
+    /// The named compat profile, or None if there is no such profile.
+    pub fn compat(name: &str) -> Option<Profile> {
+        match name {
+            "cobol2rust" => Some(Profile {
+                redefines: false,
+                conditions: false,
+                sort: false,
+                omit: vec![
+                    Feature::Binary,
+                    Feature::GroupOccurs,
+                    Feature::Calls,
+                    Feature::ClassNames,
+                    Feature::SizeError,
+                ],
+                ..Profile::default()
+            }),
+            "ferrobol" => Some(Profile {
+                tables: false,
+                files: false,
+                sort: false,
+                omit: vec![
+                    Feature::Binary,
+                    Feature::ClassNames,
+                    Feature::Sections,
+                    Feature::RareFiguratives,
+                    Feature::PicShorthand,
+                    Feature::PerformThru,
+                    Feature::StringTerminators,
+                    Feature::SizeError,
+                    Feature::Remainder,
+                    Feature::Calls,
+                    Feature::NegativeLiterals,
+                    Feature::SetToTrue,
+                ],
+                ..Profile::default()
+            }),
+            _ => None,
+        }
+    }
+
+    pub const NAMES: &'static [&'static str] = &["cobol2rust", "ferrobol"];
+
+    /// A generator for `seed` restricted to this profile.
+    pub fn generator(&self, seed: u64, statements: i32, coverage: bool) -> Cobsmith {
+        let mut g = Cobsmith::new(
+            seed,
+            statements,
+            self.tables,
+            self.files,
+            self.redefines,
+            self.conditions,
+            self.sort,
+            coverage,
+        );
+        for f in &self.omit {
+            g = g.without(*f);
+        }
+        g
+    }
+}
 
 impl Cobsmith {
     pub fn new(
@@ -246,6 +374,7 @@ impl Cobsmith {
             s_out_rec: String::new(),
             paras: Vec::new(),
             current_para: None,
+            arr_owner: HashMap::new(),
             dialect: Dialect::Extended,
             records: Vec::new(),
             class_name: None,
@@ -368,7 +497,9 @@ impl Cobsmith {
         // terminator (END-IF / END-PERFORM / END-EVALUATE / END-STRING /
         // END-UNSTRING / END-READ / ...) does not supply one. Terminate any
         // END- scope-terminator line so the next paragraph header parses.
-        if trimmed.starts_with("END-") && !trimmed.ends_with('.') {
+        // Without StringTerminators a STRING / UNSTRING can end in its INTO
+        // line, which needs the period too.
+        if !trimmed.ends_with('.') {
             self.lines[i] = format!("{}.", raw.trim_end());
         }
     }
@@ -399,7 +530,7 @@ impl Cobsmith {
             s.push_str(&format!("{:0>width$}", fv, width = f as usize));
         }
         if let Some(v) = var {
-            if v.signed && self.rng.random_bool(0.4) {
+            if v.signed && self.rng.random_bool(0.4) && self.allows(Feature::NegativeLiterals) {
                 s = format!("-{}", s);
             }
         }
@@ -437,15 +568,19 @@ impl Cobsmith {
                 pic.push('9');
             }
         }
+        let shorthand = self.allows(Feature::PicShorthand);
         let usage = if self.rng.random_bool(0.12) {
             // PACKED-DECIMAL is the standard USAGE; the COMP-3 abbreviation
             // is a GnuCOBOL/IBM extension that strict dialects (cobol85/2002/
             // 2014) reject as "reserved in another dialect".
-            Some("PACKED-DECIMAL".to_string())
+            Some(if shorthand { "PACKED-DECIMAL" } else { "USAGE PACKED-DECIMAL" }.to_string())
         } else {
             None
         };
         if signed {
+            if !shorthand && !pic.starts_with("9(") {
+                pic = format!("9({}){}", d, &pic[d as usize..]);
+            }
             pic = format!("S{}", pic);
         }
         (pic, d, frac, signed, usage)
@@ -457,10 +592,11 @@ impl Cobsmith {
     /// every literal the generator writes into it is in range.
     fn rand_binary(&mut self) -> Option<(String, i32, i32, bool, Option<String>)> {
         let mut opts: Vec<&str> = vec!["BINARY"];
-        if self.dialect.has_comp5() {
+        let defined_only = !self.allows(Feature::ImplDefined);
+        if self.dialect.has_comp5() && !defined_only {
             opts.push("COMP-5");
         }
-        if self.dialect.has_2002() {
+        if self.dialect.has_2002() && !defined_only {
             opts.extend(["BINARY-CHAR", "BINARY-SHORT", "BINARY-LONG", "BINARY-DOUBLE"]);
         }
         let u = opts[self.rng.random_range(0..opts.len())];
@@ -488,7 +624,10 @@ impl Cobsmith {
 
     fn add_num_var(&mut self) {
         let name = self.new_name("WS-NUM");
-        let (pic, d, frac, signed, usage) = if self.rng.random_bool(0.25) && self.allows(Feature::Binary) {
+        // binary receivers: compilers differ on whether the PICTURE or the
+        // storage bounds a size error, so they count as implementation-defined
+        let binary_ok = self.allows(Feature::Binary) && self.allows(Feature::ImplDefined);
+        let (pic, d, frac, signed, usage) = if self.rng.random_bool(0.25) && binary_ok {
             self.rand_binary().unwrap()
         } else {
             self.rand_pic_num()
@@ -663,7 +802,9 @@ impl Cobsmith {
         ));
         // re-add without the flat 01 line: push copies for operand use
         self.num.push(num);
-        self.alpha.push(red);
+        if self.allows(Feature::ImplDefined) {
+            self.alpha.push(red);
+        }
     }
 
     /// Two records with the same layout (so `MOVE a TO b` is a well-defined
@@ -748,7 +889,10 @@ impl Cobsmith {
                     }
                     F::Filler(k) => {
                         let val = if gi == 0 {
-                            [" VALUE SPACES", " VALUE ALL \"-\"", " VALUE SPACE"][self.rng.random_range(0..3)]
+                            match [" VALUE SPACES", " VALUE ALL \"-\"", " VALUE SPACE"][self.rng.random_range(0..3)] {
+                                v if v.contains("ALL") && !self.allows(Feature::RareFiguratives) => " VALUE SPACES",
+                                v => v,
+                            }
                         } else {
                             ""
                         };
@@ -785,7 +929,10 @@ impl Cobsmith {
             };
             self.extra_decls.push(format!("               05 {} PIC {}.", v.name, v.pic));
             self.suppress_flat.insert(v.name.clone());
-            self.alpha.push(v);
+            // writing text over numeric storage is invalid data
+            if self.allows(Feature::ImplDefined) {
+                self.alpha.push(v);
+            }
         }
         self.records.push((a, b));
     }
@@ -846,10 +993,19 @@ impl Cobsmith {
         }
         if r < 0.25 {
             let ch = ["-", "*", "X", "AB"][self.rng.random_range(0..4)];
+            if !self.allows(Feature::RareFiguratives) {
+                return "SPACES".to_string();
+            }
             return format!("ALL \"{}\"", ch);
         }
         if r < 0.3 {
-            return ["LOW-VALUE", "LOW-VALUES", "QUOTE", "QUOTES", "ZEROS"][self.rng.random_range(0..5)].to_string();
+            let f = ["LOW-VALUE", "LOW-VALUES", "QUOTE", "QUOTES", "ZEROS"][self.rng.random_range(0..5)];
+            if (f.starts_with("LOW") && !self.allows(Feature::ImplDefined))
+                || (f.starts_with("QUOTE") && !self.allows(Feature::RareFiguratives))
+            {
+                return "SPACES".to_string();
+            }
+            return f.to_string();
         }
         format!("\"{}\"", self.alpha_literal(Some(v)))
     }
@@ -941,6 +1097,14 @@ impl Cobsmith {
             return self.num[i].name.clone();
         }
         self.num_literal(None, false)
+    }
+
+    /// Could the expression subtract a product with a compound factor? The
+    /// generated text has at most four operands, so this is a binary minus,
+    /// a multiplication, and three operators in all (a superset, on purpose).
+    fn product_subtraction(e: &str) -> bool {
+        let ops = [" + ", " - ", " * ", " / "].iter().map(|o| e.matches(o).count()).sum::<usize>();
+        e.contains(" - ") && e.contains(" * ") && ops >= 3
     }
 
     fn expr(&mut self, depth: usize) -> String {
@@ -1159,7 +1323,15 @@ impl Cobsmith {
                     "SPACE", "SPACES", "ZERO", "ZEROS", "HIGH-VALUE", "HIGH-VALUES",
                     "LOW-VALUE", "LOW-VALUES", "QUOTE", "QUOTES", "ALL \"*\"", "ALL \"AB\"",
                 ];
-                f[self.rng.random_range(0..f.len())].to_string()
+                let pick = f[self.rng.random_range(0..f.len())];
+                if ((pick.starts_with("HIGH") || pick.starts_with("LOW")) && !self.allows(Feature::ImplDefined))
+                    || ((pick.starts_with("ALL") || pick.starts_with("QUOTE"))
+                        && !self.allows(Feature::RareFiguratives))
+                {
+                    "SPACES".to_string()
+                } else {
+                    pick.to_string()
+                }
             } else if r < 0.7 {
                 let lit = self.alpha_literal(Some(&dv));
                 format!("\"{}\"", lit)
@@ -1217,7 +1389,7 @@ impl Cobsmith {
             }
         } else {
             let b = self.num_literal(None, true); // divisor never zero
-            if self.rng.random_bool(0.7) {
+            if self.rng.random_bool(0.7) || !self.allows(Feature::Remainder) {
                 self.emit(&format!("DIVIDE {} BY {} GIVING {}", a, b, c.name), None);
             } else {
                 let d = self.pick_num();
@@ -1227,7 +1399,30 @@ impl Cobsmith {
                 );
             }
         }
+        let verb = match op {
+            "add" => "ADD",
+            "subtract" => "SUBTRACT",
+            "multiply" => "MULTIPLY",
+            _ => "DIVIDE",
+        };
+        self.size_error_phrase(verb);
         self.finish(top);
+    }
+
+    /// Without ON SIZE ERROR, a result too big for its receiver is undefined
+    /// (compilers truncate in different ways), so when implementation-defined
+    /// output is off, arithmetic carries the phrase and the receiver keeps
+    /// its old value instead.
+    fn size_error_phrase(&mut self, verb: &str) {
+        if self.allows(Feature::ImplDefined) || !self.allows(Feature::SizeError) {
+            return;
+        }
+        self.depth += 1;
+        self.emit("ON SIZE ERROR", None);
+        self.depth += 1;
+        self.emit("DISPLAY \"SIZE ERROR\"", None);
+        self.depth -= 2;
+        self.emit(&format!("END-{}", verb), None);
     }
 
     /// MOVE between two records of identical layout (M03 group MOVE).
@@ -1291,8 +1486,14 @@ impl Cobsmith {
 
     fn s_compute(&mut self, top: bool) {
         let c = self.pick_num();
-        let e = self.expr(0);
+        let mut e = self.expr(0);
+        if !self.allows(Feature::ProductSubtraction) {
+            while Cobsmith::product_subtraction(&e) {
+                e = self.expr(0);
+            }
+        }
         self.emit(&format!("COMPUTE {} = {}", c.name, e), None);
+        self.size_error_phrase("COMPUTE");
         self.finish(top);
     }
 
@@ -1365,14 +1566,23 @@ impl Cobsmith {
             .into_iter()
             .map(|(n, _)| n)
             .collect();
-        let mut cands: Vec<usize> = (0..self.arrays.len())
-            .filter(|i| !active.contains(&self.arrays[*i].sub.name))
-            .collect();
+        let owner = self.current_para.clone().unwrap_or_default();
+        let free = |g: &Cobsmith, i: usize| {
+            !active.contains(&g.arrays[i].sub.name) && g.arr_owner.get(&i).is_none_or(|o| *o == owner)
+        };
+        let mut cands: Vec<usize> = (0..self.arrays.len()).filter(|&i| free(self, i)).collect();
         if cands.is_empty() {
+            // every table is being walked by an enclosing loop or belongs to
+            // another paragraph: reusing its subscript would leave it one
+            // past the end
             self.add_array();
-            cands = (0..self.arrays.len()).collect();
+            cands = (0..self.arrays.len()).filter(|&i| free(self, i)).collect();
+            if cands.is_empty() {
+                return self.s_loop_until(top);
+            }
         }
         let ai = cands[self.rng.random_range(0..cands.len())];
+        self.arr_owner.insert(ai, owner);
         let (count, sub_name) = (self.arrays[ai].count, self.arrays[ai].sub.name.clone());
         let step = [1, 1, 2][self.rng.random_range(0..3)];
         self.emit(
@@ -1434,7 +1644,14 @@ impl Cobsmith {
             let i = self.rng.random_range(0..self.alpha.len());
             self.alpha[i].name.clone()
         };
-        let c = self.pick_num();
+        let mut c = self.pick_num();
+        if c.frac_digits > 0 && !self.allows(Feature::ImplDefined) {
+            // count into an integer item; give up on this INSPECT if none
+            match self.num.iter().find(|v| !v.ro && v.frac_digits == 0).cloned() {
+                Some(v) => c = v,
+                None => return self.s_move(top),
+            }
+        }
         let ch = "ABCTUX0123456789".as_bytes()[self.rng.random_range(0..15)] as char;
         self.emit(
             &format!("INSPECT {} TALLYING {} FOR ALL \"{}\"", v, c.name, ch),
@@ -1449,21 +1666,33 @@ impl Cobsmith {
             .into_iter()
             .filter(|(_, ai)| self.arrays[*ai].item.kind == Kind::Alpha)
             .collect();
+        let mut src_i = None;
         let a = if !asubs.is_empty() && self.rng.random::<f64>() < 0.3 {
             let i = self.rng.random_range(0..asubs.len());
             let (sub, ai) = &asubs[i];
             format!("{}({})", self.arrays[*ai].item.name, sub)
         } else {
             let i = self.rng.random_range(0..self.alpha.len());
+            src_i = Some(i);
             self.alpha[i].name.clone()
         };
-        let ci = self.rng.random_range(0..self.alpha.len());
+        let mut ci = self.rng.random_range(0..self.alpha.len());
+        if src_i == Some(ci) && !self.allows(Feature::ImplDefined) {
+            // STRING into its own sending item is undefined (overlap)
+            if self.alpha.len() < 2 {
+                return self.s_move(top);
+            }
+            ci = (ci + 1) % self.alpha.len();
+        }
         let lit = self.alpha_literal(None);
         self.emit(&format!("STRING {} DELIMITED BY SIZE", a), None);
         self.emit(&format!("       \"{}\" DELIMITED BY SIZE", lit), None);
         self.emit(&format!("       INTO {}", self.alpha[ci].name), None);
-        self.emit("END-STRING", None);
-        let _ = top;
+        if self.allows(Feature::StringTerminators) {
+            self.emit("END-STRING", None);
+        } else {
+            self.finish(top);
+        }
     }
 
     /// How to PERFORM paragraph `i`: through its EXIT paragraph when it has one.
@@ -1522,22 +1751,39 @@ impl Cobsmith {
             let j = self.rng.random_range(0..=i);
             order.swap(i, j);
         }
+        if !self.allows(Feature::ImplDefined) {
+            // a receiver that is also the source is undefined (it is changed
+            // while it is still being scanned)
+            order.retain(|&i| i != si);
+            if order.is_empty() {
+                return self.s_move(top);
+            }
+        }
+        let k = k.min(order.len());
         let recv: Vec<String> = order[..k].iter().map(|&i| self.alpha[i].name.clone()).collect();
         let delim = if self.rng.random_bool(0.5) {
             "SPACE".to_string()
         } else {
             let wi = self.rng.random_range(0..WORDS.len());
-            format!("ALL \"{}\"", WORDS[wi].chars().next().unwrap())
+            let ch = WORDS[wi].chars().next().unwrap();
+            if self.allows(Feature::RareFiguratives) {
+                format!("ALL \"{}\"", ch)
+            } else {
+                format!("\"{}\"", ch)
+            }
         };
         self.emit(&format!("UNSTRING {} DELIMITED BY {}", src, delim), None);
         self.emit(&format!("       INTO {}", recv.join(" ")), None);
-        self.emit("END-UNSTRING", None);
-        let _ = top;
+        if self.allows(Feature::StringTerminators) {
+            self.emit("END-UNSTRING", None);
+        } else {
+            self.finish(top);
+        }
     }
 
     /// SET <cond-name> TO TRUE
     fn s_set_cond(&mut self, top: bool) {
-        if self.conds.is_empty() {
+        if self.conds.is_empty() || !self.allows(Feature::SetToTrue) {
             return self.s_move(top);
         }
         let i = self.rng.random_range(0..self.conds.len());
@@ -1622,14 +1868,14 @@ impl Cobsmith {
         self.paras = (1..=n_paras).map(|i| format!("P{:02}-LOGIC", i)).collect();
         // EXIT paragraphs: the target of GO TO (C14) and of PERFORM THRU (C07)
         for p in self.paras.clone() {
-            if self.rng.random_bool(0.4) {
+            if self.rng.random_bool(0.4) && self.allows(Feature::PerformThru) {
                 let e = p.replace("-LOGIC", "-EXIT");
                 self.para_exit.insert(p, e);
             }
         }
         // SECTIONs (P05): once one is used, every paragraph has to be in one,
         // so the main line gets a section of its own
-        let use_sections = self.rng.random_bool(0.4);
+        let use_sections = self.rng.random_bool(0.4) && self.allows(Feature::Sections);
         if use_sections {
             let mut k = 1;
             for i in 0..n_paras {
@@ -1879,6 +2125,11 @@ impl Cobsmith {
         }
         out.push("       WORKING-STORAGE SECTION.".to_string());
         out.extend(self.decl_lines());
+        let prime = !self.allows(Feature::SizeErrorOrder)
+            && self.lines.iter().any(|l| l.trim().trim_end_matches('.') == "END-COMPUTE");
+        if prime {
+            out.push("       01 WS-SE-PRIME PIC 9 VALUE 0.".to_string());
+        }
         if self.linkage.is_empty() {
             out.push("       PROCEDURE DIVISION.".to_string());
         } else {
@@ -1889,7 +2140,37 @@ impl Cobsmith {
             let names: Vec<String> = self.linkage.iter().map(|v| v.name.clone()).collect();
             out.push(format!("       PROCEDURE DIVISION USING {}.", names.join(" ")));
         }
-        out.extend(self.lines.clone());
+        let mut body = self.lines.clone();
+        let mut start: Vec<String> = Vec::new();
+        if !self.allows(Feature::ImplDefined) {
+            // table items have no VALUE: zero them so no program reads the
+            // undefined contents (spaces in a numeric item)
+            for a in &self.arrays {
+                start.push(format!(
+                    "            PERFORM VARYING {} FROM 1 BY 1 UNTIL {} > {}",
+                    a.sub.name, a.sub.name, a.count
+                ));
+                start.push(format!("                MOVE ZERO TO {}({})", a.item.name, a.sub.name));
+                start.push("            END-PERFORM".to_string());
+            }
+        }
+        if prime {
+            start.extend([
+                "            COMPUTE WS-SE-PRIME = 0".to_string(),
+                "                ON SIZE ERROR CONTINUE".to_string(),
+                "            END-COMPUTE".to_string(),
+            ]);
+        }
+        if !start.is_empty() {
+            // first statement of the program, after a SECTION header if any
+            let mut at = body.iter().position(|l| !l.trim_start().starts_with("*>")).unwrap_or(0);
+            if body.get(at).is_some_and(|l| l.trim_end().ends_with(" SECTION.")) {
+                at += 1;
+            }
+            let start: Vec<String> = start.iter().flat_map(|l| Cobsmith::fit(l, 72)).collect();
+            body.splice(at..at, start);
+        }
+        out.extend(body);
         // C20: how the program ends
         let end = if called {
             if self.dialect.has_2002() && self.rng.random_bool(0.6) { "GOBACK." } else { "EXIT PROGRAM." }
@@ -1975,7 +2256,8 @@ fn reserved(word: &str) -> bool {
         // procedure structure, CALL, figurative constants
         "GO", "GOBACK", "THRU", "THROUGH", "PROGRAM", "REFERENCE", "CONTENT",
         "SPACES", "QUOTE", "QUOTES", "HIGH-VALUE", "LOW-VALUE", "LINKAGE",
-        "INITIAL", "RECURSIVE",
+        "INITIAL", "RECURSIVE", "ON", "ERROR", "END-ADD", "END-SUBTRACT", "END-MULTIPLY",
+        "END-DIVIDE", "END-COMPUTE", "CONTINUE",
     ];
     RESERVED.contains(&word)
 }
@@ -2095,6 +2377,11 @@ pub fn check_balance(text: &str) -> Option<String> {
                     "END-READ" => "READ",
                     _ => "STRING",
                 };
+                // END-STRING / END-UNSTRING are optional: an open STRING or
+                // UNSTRING ends where its enclosing scope does
+                while stack.last().is_some_and(|&(k, _)| k != want && (k == "STRING" || k == "UNSTRING")) {
+                    stack.pop();
+                }
                 match stack.last() {
                     Some(&(k, _ln)) if k == want => {
                         stack.pop();
@@ -2105,7 +2392,7 @@ pub fn check_balance(text: &str) -> Option<String> {
             _ => {}
         }
     }
-    if let Some(&(k, ln)) = stack.last() {
+    if let Some(&(k, ln)) = stack.iter().rev().find(|(k, _)| *k != "STRING" && *k != "UNSTRING") {
         return Some(format!("unclosed {} opened at line {}", k, ln));
     }
     None
@@ -2377,6 +2664,92 @@ mod tests {
                 assert!(!t.contains(bad), "seed {} emitted {} with it omitted", s, bad);
             }
             assert!(check_program(&t).is_none(), "seed {}", s);
+        }
+    }
+
+    fn profile_text(p: &Profile, s: u64) -> String {
+        let mut p = p.clone();
+        p.omit.push(Feature::ImplDefined);
+        p.generator(s, 50, true).generate("COBRAND-X", "").to_uppercase()
+    }
+
+    #[test]
+    fn ferrobol_profile_stays_in_its_subset() {
+        let p = Profile::compat("ferrobol").unwrap();
+        for s in 1..=150u64 {
+            let t = profile_text(&p, s);
+            for bad in [
+                " SECTION.\n        P", "VARYING", "-LOGIC THRU", "-LOGIC THROUGH", "GO TO", "END-STRING", "END-UNSTRING",
+                "VALUE ALL", "BY ALL", "MOVE ALL", "QUOTE", "ON SIZE", "REMAINDER", "CALL ", "TO TRUE", "MOVE -",
+                "SELECT ", "COMP-5", "BINARY", " CLASS ",
+            ] {
+                assert!(!t.contains(bad), "seed {} emitted {:?}", s, bad);
+            }
+            // no shorthand signed pictures (S999V99) or bare PACKED-DECIMAL
+            for w in t.split_whitespace() {
+                assert!(!(w.starts_with("S9") && !w.starts_with("S9(")), "seed {} picture {}", s, w);
+            }
+            assert!(!t.replace("USAGE PACKED-DECIMAL", "").contains("PACKED-DECIMAL"), "seed {}", s);
+            assert!(check_program(&t).is_none(), "seed {}: {:?}", s, check_program(&t));
+        }
+    }
+
+    #[test]
+    fn gcobol_gates_keep_programs_valid() {
+        let p = Profile {
+            omit: vec![Feature::SizeErrorOrder, Feature::ProductSubtraction, Feature::Remainder],
+            ..Profile::default()
+        };
+        let mut primed = 0;
+        for s in 1..=150u64 {
+            let t = profile_text(&p, s);
+            assert!(!t.contains("REMAINDER"), "seed {}", s);
+            for l in t.lines().filter(|l| l.trim_start().starts_with("COMPUTE ")) {
+                assert!(!Cobsmith::product_subtraction(l.trim()), "seed {}: {}", s, l);
+            }
+            if t.contains("END-COMPUTE") {
+                // the priming COMPUTE is the first COMPUTE, ahead of any
+                // paragraph or other statement but the table-zeroing loops
+                let body = &t[t.find("PROCEDURE DIVISION").unwrap()..];
+                let first = body.lines().find(|l| l.trim_start().starts_with("COMPUTE ")).unwrap();
+                assert_eq!(first.trim(), "COMPUTE WS-SE-PRIME = 0", "seed {}", s);
+                let before = &body[..body.find("COMPUTE WS-SE-PRIME").unwrap()];
+                assert!(before.lines().skip(1).all(|l| {
+                    let l = l.trim();
+                    l.starts_with("*>") || l.ends_with(" SECTION.") || l.starts_with("PERFORM VARYING")
+                        || l.starts_with("MOVE ZERO TO") || l == "END-PERFORM" || l.starts_with("WS-SUB-") || l.starts_with("> ") || l.chars().all(|c| c.is_ascii_digit())
+                }), "seed {}: {}", s, before);
+                primed += 1;
+            }
+            assert!(check_program(&t).is_none(), "seed {}: {:?}", s, check_program(&t));
+        }
+        assert!(primed > 0);
+    }
+
+    #[test]
+    fn product_subtraction_detector() {
+        assert!(Cobsmith::product_subtraction("B - 2 * C * A"));
+        assert!(Cobsmith::product_subtraction("(H + Z) * D - J"));
+        assert!(!Cobsmith::product_subtraction("B - C * A"));
+        assert!(!Cobsmith::product_subtraction("(H + Z) * D + J"));
+        assert!(!Cobsmith::product_subtraction("X * -3 + Y"));
+    }
+
+    #[test]
+    fn nested_table_loops_use_different_subscripts() {
+        for s in 1..=200u64 {
+            let t = gen(s, 60).to_uppercase();
+            let mut open: Vec<(usize, String)> = Vec::new();
+            for l in t.lines() {
+                let ind = l.len() - l.trim_start().len();
+                let tr = l.trim();
+                open.retain(|(i, _)| *i < ind || (*i == ind && !tr.starts_with("END-PERFORM")));
+                if let Some(rest) = tr.strip_prefix("PERFORM VARYING ") {
+                    let sub = rest.split_whitespace().next().unwrap().to_string();
+                    assert!(!open.iter().any(|(_, o)| *o == sub), "seed {} reuses {}", s, sub);
+                    open.push((ind, sub));
+                }
+            }
         }
     }
 
