@@ -130,6 +130,12 @@ pub struct Cobsmith {
     tables: bool,
     /// file I/O + SORT enabled
     files: bool,
+    /// REDEFINES overlay groups enabled
+    redefines: bool,
+    /// level-88 condition names enabled
+    conditions: bool,
+    /// SD records / SORT ... USING/GIVING enabled
+    sort: bool,
     /// coverage-guided statement mix (bias toward rarely generated kinds)
     coverage: bool,
     kind_counts: Vec<i32>,
@@ -181,7 +187,16 @@ pub struct Cobsmith {
 pub const KNOWN_BUGS: &[&str] = &["gnucobol-3.1.2-initial-compute"];
 
 impl Cobsmith {
-    pub fn new(seed: u64, statements: i32, tables: bool, files: bool, coverage: bool) -> Self {
+    pub fn new(
+        seed: u64,
+        statements: i32,
+        tables: bool,
+        files: bool,
+        redefines: bool,
+        conditions: bool,
+        sort: bool,
+        coverage: bool,
+    ) -> Self {
         Cobsmith {
             rng: StdRng::seed_from_u64(seed),
             budget: statements,
@@ -194,6 +209,9 @@ impl Cobsmith {
             used: HashSet::new(),
             tables,
             files,
+            redefines,
+            conditions,
+            sort,
             coverage,
             kind_counts: vec![0; KINDS.len()],
             conds: Vec::new(),
@@ -558,6 +576,9 @@ impl Cobsmith {
     /// A group whose numeric field is redefined as an alphanumeric field
     /// (REDEFINES) -- both views are then usable as ordinary variables.
     fn add_redefines_group(&mut self) {
+        if !self.redefines {
+            return;
+        }
         if !self.rng.random_bool(0.6) {
             return;
         }
@@ -709,7 +730,12 @@ impl Cobsmith {
                 }
             }
         }
-        // the overlay: one alphanumeric view of b, or a head and a tail
+        // the overlay: one alphanumeric view of b, or a head and a tail.
+        // It is a REDEFINES, so --no-redefines (and --compat cobol2rust) skip it.
+        if !self.redefines {
+            self.records.push((a, b));
+            return;
+        }
         let c = self.new_name("WS-OVL");
         self.extra_decls.push(format!("       01 {} REDEFINES {}.", c, b));
         let cuts: Vec<i32> = if total >= 4 && self.rng.random_bool(0.5) {
@@ -739,6 +765,9 @@ impl Cobsmith {
 
     /// Attach 0-2 level-88 condition names to plain numeric variables.
     fn add_condition_names(&mut self) {
+        if !self.conditions {
+            return;
+        }
         let n = self.num.len();
         if n == 0 || !self.rng.random_bool(0.7) {
             return;
@@ -1534,7 +1563,7 @@ impl Cobsmith {
 
     /// SORT: populate an input file, then sort it into an output file.
     fn s_sort(&mut self, top: bool) {
-        if !self.files {
+        if !self.files || !self.sort {
             return self.s_move(top);
         }
         let (s_file, s_rec) = (self.s_file.clone(), self.s_rec.clone());
@@ -1675,7 +1704,7 @@ impl Cobsmith {
         let pid = format!("{}-SUB", self.pid);
         let seed = self.rng.random::<u64>();
         let budget = self.rng.random_range(6..16);
-        let mut sub = Cobsmith::new(seed, budget, self.tables, false, self.coverage).with_dialect(self.dialect)
+        let mut sub = Cobsmith::new(seed, budget, self.tables, false, self.redefines, self.conditions, self.sort, self.coverage).with_dialect(self.dialect)
             .with_known_bugs(self.known_bugs);
         sub.allow_sub = false;
         let text = sub.generate_called(&pid, &cands);
@@ -1787,18 +1816,20 @@ impl Cobsmith {
                 "           SELECT {} ASSIGN TO \"{}.DAT\".",
                 self.file_id, self.pid
             ));
-            out.push(format!(
-                "           SELECT {} ASSIGN TO \"{}S.SRT\".",
-                self.s_file, self.pid
-            ));
-            out.push(format!(
-                "           SELECT {} ASSIGN TO \"{}IN.DAT\".",
-                self.s_in, self.pid
-            ));
-            out.push(format!(
-                "           SELECT {} ASSIGN TO \"{}OUT.DAT\".",
-                self.s_out, self.pid
-            ));
+            if self.sort {
+                out.push(format!(
+                    "           SELECT {} ASSIGN TO \"{}S.SRT\".",
+                    self.s_file, self.pid
+                ));
+                out.push(format!(
+                    "           SELECT {} ASSIGN TO \"{}IN.DAT\".",
+                    self.s_in, self.pid
+                ));
+                out.push(format!(
+                    "           SELECT {} ASSIGN TO \"{}OUT.DAT\".",
+                    self.s_out, self.pid
+                ));
+            }
             out.push("       DATA DIVISION.".to_string());
             out.push("       FILE SECTION.".to_string());
             out.push(format!("       FD {}.", self.file_id));
@@ -1807,12 +1838,14 @@ impl Cobsmith {
                 self.file_rec,
                 self.rng.random_range(10..31)
             ));
-            out.push(format!("       SD {}.", self.s_file));
-            out.push(format!("       01 {} PIC X({}).", self.s_rec, 20));
-            out.push(format!("       FD {}.", self.s_in));
-            out.push(format!("       01 {} PIC X({}).", self.s_in_rec, 20));
-            out.push(format!("       FD {}.", self.s_out));
-            out.push(format!("       01 {} PIC X({}).", self.s_out_rec, 20));
+            if self.sort {
+                out.push(format!("       SD {}.", self.s_file));
+                out.push(format!("       01 {} PIC X({}).", self.s_rec, 20));
+                out.push(format!("       FD {}.", self.s_in));
+                out.push(format!("       01 {} PIC X({}).", self.s_in_rec, 20));
+                out.push(format!("       FD {}.", self.s_out));
+                out.push(format!("       01 {} PIC X({}).", self.s_out_rec, 20));
+            }
         } else {
             out.push("       DATA DIVISION.".to_string());
         }
@@ -2198,7 +2231,7 @@ mod tests {
     use super::*;
 
     fn gen(seed: u64, stmts: i32) -> String {
-        let mut g = Cobsmith::new(seed, stmts, true, true, true);
+        let mut g = Cobsmith::new(seed, stmts, true, true, true, true, true, true);
         let tail = g.rand_tail();
         let pid = format!("COBRAND-{:08}-{}", seed, tail);
         g.generate(&pid, &format!("test seed={}", seed))
@@ -2253,7 +2286,7 @@ mod tests {
     }
 
     fn gen_std(seed: u64, stmts: i32, d: Dialect) -> String {
-        let mut g = Cobsmith::new(seed, stmts, true, true, true).with_dialect(d);
+        let mut g = Cobsmith::new(seed, stmts, true, true, true, true, true, true).with_dialect(d);
         let tail = g.rand_tail();
         let pid = format!("COBRAND-{:08}-{}", seed, tail);
         g.generate(&pid, "")
@@ -2328,7 +2361,7 @@ mod tests {
             assert!(!gen(s, 50).to_uppercase().contains("INITIAL"), "seed {} emitted INITIAL", s);
         }
         let any = (1..=200u64).any(|s| {
-            let mut g = Cobsmith::new(s, 50, true, true, true).with_known_bugs(true);
+            let mut g = Cobsmith::new(s, 50, true, true, true, true, true, true).with_known_bugs(true);
             g.generate("COBRAND-X", "").contains(" INITIAL")
         });
         assert!(any, "--known-bugs never produced an INITIAL program");
