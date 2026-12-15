@@ -5,7 +5,7 @@
 //!   crustsmith --seed 7 --statements 60 --check
 //!   crustsmith --programs 100 --outdir out/
 
-use crustsmith::{check_program, Cobsmith};
+use crustsmith::{check_program, Cobsmith, Dialect, Feature};
 use std::fs;
 use std::path::PathBuf;
 
@@ -35,11 +35,21 @@ Options:
       --no-redefines      do not generate REDEFINES overlay groups
       --no-conditions     do not generate level-88 condition names
       --no-sort           do not generate SD records / SORT statements
+      --no-binary         do not generate BINARY / COMP-5 / BINARY-LONG etc.
+      --no-group-occurs   do not put OCCURS on group items
+      --no-calls          do not generate CALL or a called program
+      --no-class-names    do not generate SPECIAL-NAMES CLASS conditions
       --compat <NAME>     compatibility profile for a downstream consumer;
-                          'cobol2rust' = --no-redefines --no-conditions --no-sort
+                          'cobol2rust' = --no-redefines --no-conditions
+                          --no-sort --no-binary --no-group-occurs --no-calls
+                          --no-class-names
       --no-coverage       disable coverage-guided statement weighting
       --check             run structural validation and report it
       --prefix <PREFIX>   PROGRAM-ID prefix (default COBRAND)
+      --std <DIALECT>     only emit what cobc -std=<DIALECT> accepts
+                          (cobol85, cobol2002, cobol2014; default: GnuCOBOL's)
+      --known-bugs        also emit valid forms that crash a known compiler
+                          release (e.g. IS INITIAL on GnuCOBOL 3.1.2)
   -h, --help              print this help
 ";
 
@@ -54,10 +64,13 @@ fn main() {
     let mut no_redefines = false;
     let mut no_conditions = false;
     let mut no_sort = false;
+    let mut omit: Vec<Feature> = Vec::new();
     let mut compat: Option<String> = None;
     let mut no_coverage = false;
     let mut check = false;
     let mut prefix = "COBRAND".to_string();
+    let mut std_flag: Option<String> = None;
+    let mut known_bugs = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -87,12 +100,21 @@ fn main() {
             "--no-redefines" => no_redefines = true,
             "--no-conditions" => no_conditions = true,
             "--no-sort" => no_sort = true,
+            "--no-binary" => omit.push(Feature::Binary),
+            "--no-group-occurs" => omit.push(Feature::GroupOccurs),
+            "--no-calls" => omit.push(Feature::Calls),
+            "--no-class-names" => omit.push(Feature::ClassNames),
             "--compat" => {
                 compat = Some(args.get(i + 1).expect("--compat needs a value").clone());
                 i += 1;
             }
             "--no-coverage" => no_coverage = true,
             "--check" => check = true,
+            "--known-bugs" => known_bugs = true,
+            "--std" => {
+                std_flag = Some(args.get(i + 1).expect("--std needs a value").clone());
+                i += 1;
+            }
             "--prefix" => {
                 prefix = args.get(i + 1).expect("--prefix needs a value").clone();
                 i += 1;
@@ -112,6 +134,7 @@ fn main() {
                 no_redefines = true;
                 no_conditions = true;
                 no_sort = true;
+                omit.extend([Feature::Binary, Feature::GroupOccurs, Feature::Calls, Feature::ClassNames]);
             }
             other => {
                 eprintln!("unknown --compat profile: {}", other);
@@ -135,7 +158,12 @@ fn main() {
             !no_conditions,
             !no_sort,
             !no_coverage,
-        );
+        )
+        .with_dialect(Dialect::from_std(std_flag.as_deref()))
+        .with_known_bugs(known_bugs);
+        for f in &omit {
+            gen = gen.without(*f);
+        }
         let tail = gen.rand_tail();
         let pid = format!("{}-{:08}-{}", prefix, s, tail);
         let text = gen.generate(&pid, &format!("crustsmith seed={}", s));
