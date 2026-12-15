@@ -227,7 +227,7 @@ Verified with GnuCOBOL 3.1.2 on Rust `stable-x86_64-pc-windows-gnu`:
 | …under `cobol85` | `crustsmith-fuzz 150 1000 --std cobol85` | **150/150** |
 | …under `cobol2002` | `crustsmith-fuzz 150 1000 --std cobol2002` | **150/150** |
 | …under `cobol2014` | `crustsmith-fuzz 150 1000 --std cobol2014` | **150/150** |
-| Unit tests (determinism, validity, line length, dialects, audit forms) | `cargo test --lib` | **14/14** |
+| Unit tests (determinism, validity, line length, dialects, audit forms) | `cargo test --lib` | **15/15** |
 | CI on every push | `.github/workflows/ci.yml` | build + tests + 1000-seed check + GnuCOBOL fuzz (default, cobol85, cobol2002) |
 
 The end-to-end rows were rerun on Linux (GnuCOBOL 3.1.2) for the audit forms.
@@ -276,15 +276,18 @@ generated programs -- generate a compat profile instead:
 
 | Profile | Suppresses | Why |
 |---|---|---|
-| `--compat cobol2rust` | `REDEFINES` overlays, level-88 condition names, `SD` records / `SORT ... USING/GIVING` | cobol2rust v1 does not model redefines storage or sort files (documented v1 limitations in its ROADMAP), and its v0.2.1 release predates level-88 support |
+| `--compat cobol2rust` | `REDEFINES` overlays, level-88 condition names, `SD` records / `SORT ... USING/GIVING`, binary usages (`BINARY`, `COMP-5`, `BINARY-LONG`, ...), `OCCURS` on a group, `CALL` and called programs, `SPECIAL-NAMES` class conditions | cobol2rust v1 does not model redefines storage or sort files (documented v1 limitations in its ROADMAP), and its v0.2.1 release predates level-88 support. Its v0.3.0 stores numbers as DISPLAY or COMP-3 only and rejects the other four forms |
 
 Verified 2026-12-12: 100 compat programs (seeds 2200-2299, 40 statements)
 transpile clean under cobol2rust v0.2.1 and its current main; 25 of them also
-compile with `rustc` and run to exit 0. Compat programs are a strict subset of
+compile with `rustc` and run to exit 0. Rechecked 2026-12-15 against cobol2rust
+v0.3.0 after the audit forms landed: seeds 2200-2299 and 1-300 transpile clean
+(400/400), and 25/25 compile with `rustc` and run to exit 0. Compat programs are a strict subset of
 the default grammar, so every guarantee above still holds -- the GnuCOBOL
 fuzzing results are unaffected.
 
-The individual switches (`--no-redefines`, `--no-conditions`, `--no-sort`)
+The individual switches (`--no-redefines`, `--no-conditions`, `--no-sort`,
+`--no-binary`, `--no-group-occurs`, `--no-calls`, `--no-class-names`)
 exist for other targets with their own subsets.
 
 ## Development

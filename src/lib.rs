@@ -176,6 +176,22 @@ pub struct Cobsmith {
     allow_sub: bool,
     /// also emit forms that crash a known compiler release (see KNOWN_BUGS)
     known_bugs: bool,
+    /// forms a downstream tool has not implemented yet (see `without`)
+    omit: HashSet<Feature>,
+}
+
+/// Generated forms that can be switched off for a downstream tool that
+/// accepts a subset of COBOL (`--compat`, `--no-<feature>`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Feature {
+    /// BINARY, COMP-5, BINARY-CHAR/SHORT/LONG/DOUBLE
+    Binary,
+    /// OCCURS on a group item
+    GroupOccurs,
+    /// CALL and the called program
+    Calls,
+    /// SPECIAL-NAMES CLASS names and class conditions
+    ClassNames,
 }
 
 /// Valid COBOL that a released compiler gets wrong. Off by default so a fuzz
@@ -239,10 +255,21 @@ impl Cobsmith {
             sub: None,
             allow_sub: true,
             known_bugs: false,
+            omit: HashSet::new(),
         }
     }
 
     /// Also emit valid forms that crash a known compiler release (KNOWN_BUGS).
+    /// Never generate `feature`.
+    pub fn without(mut self, feature: Feature) -> Self {
+        self.omit.insert(feature);
+        self
+    }
+
+    fn allows(&self, feature: Feature) -> bool {
+        !self.omit.contains(&feature)
+    }
+
     pub fn with_known_bugs(mut self, on: bool) -> Self {
         self.known_bugs = on;
         self
@@ -461,7 +488,7 @@ impl Cobsmith {
 
     fn add_num_var(&mut self) {
         let name = self.new_name("WS-NUM");
-        let (pic, d, frac, signed, usage) = if self.rng.random_bool(0.25) {
+        let (pic, d, frac, signed, usage) = if self.rng.random_bool(0.25) && self.allows(Feature::Binary) {
             self.rand_binary().unwrap()
         } else {
             self.rand_pic_num()
@@ -534,7 +561,7 @@ impl Cobsmith {
             ro: true,
         };
         let count = self.rng.random_range(3..11);
-        let row = if self.rng.random_bool(0.5) {
+        let row = if self.rng.random_bool(0.5) && self.allows(Feature::GroupOccurs) {
             Some((self.new_name("WS-ROW"), self.rng.random_range(1..6)))
         } else {
             None
@@ -557,7 +584,7 @@ impl Cobsmith {
         self.add_redefines_group();
         self.add_record_pair();
         self.add_condition_names();
-        if !self.alpha.is_empty() && self.rng.random_bool(0.4) {
+        if !self.alpha.is_empty() && self.rng.random_bool(0.4) && self.allows(Feature::ClassNames) {
             self.class_name = Some(self.new_name("WS-CLS"));
         }
         if self.files {
@@ -1682,7 +1709,7 @@ impl Cobsmith {
     /// LINKAGE SECTION mirrors their declarations (P07, PROCEDURE DIVISION
     /// USING), and it ends in GOBACK or EXIT PROGRAM (C20).
     fn plan_subprogram(&mut self) {
-        if !self.allow_sub || !self.rng.random_bool(0.5) {
+        if !self.allow_sub || !self.rng.random_bool(0.5) || !self.allows(Feature::Calls) {
             return;
         }
         // never pass a loop counter or subscript: the callee writes its params
@@ -1707,6 +1734,7 @@ impl Cobsmith {
         let mut sub = Cobsmith::new(seed, budget, self.tables, false, self.redefines, self.conditions, self.sort, self.coverage).with_dialect(self.dialect)
             .with_known_bugs(self.known_bugs);
         sub.allow_sub = false;
+        sub.omit = self.omit.clone();
         let text = sub.generate_called(&pid, &cands);
         self.sub = Some(SubProg {
             pid,
@@ -2334,6 +2362,22 @@ mod tests {
         // S15: some programs are lower case
         let lower = (1..=200u64).filter(|s| gen(*s, 50).contains("procedure division")).count();
         assert!(lower > 0, "no lower-case program in 200 seeds");
+    }
+
+    #[test]
+    fn omitted_features_are_never_generated() {
+        for s in 1..=150u64 {
+            let mut g = Cobsmith::new(s, 50, true, true, true, true, true, true)
+                .without(Feature::Binary)
+                .without(Feature::GroupOccurs)
+                .without(Feature::Calls)
+                .without(Feature::ClassNames);
+            let t = g.generate("COBRAND-X", "").to_uppercase();
+            for bad in ["BINARY", "COMP-5", "CALL ", "LINKAGE", "CLASS ", "WS-ROW-"] {
+                assert!(!t.contains(bad), "seed {} emitted {} with it omitted", s, bad);
+            }
+            assert!(check_program(&t).is_none(), "seed {}", s);
+        }
     }
 
     #[test]
