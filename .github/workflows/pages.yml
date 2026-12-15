@@ -1,0 +1,50 @@
+name: Pages
+
+# The project site (site/): static pages plus crustsmith.wasm, the generator
+# compiled from this commit. Pull requests build it; main deploys it.
+# Settings > Pages > Source must be "GitHub Actions".
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["site/**", "src/lib.rs", "assets/**", "Cargo.toml", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build the site
+        run: site/build.sh _site
+      - name: The browser generator matches the CLI
+        run: |
+          cargo build --release --locked
+          node site/test-parity.mjs _site/crustsmith.wasm target/release/crustsmith
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

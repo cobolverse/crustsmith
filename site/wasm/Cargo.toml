@@ -1,0 +1,24 @@
+[package]
+name = "crustsmith-web"
+version = "0.1.0"
+edition = "2021"
+description = "crustsmith compiled to WebAssembly for the project site's playground"
+license = "MIT"
+publish = false
+
+# Not part of a workspace: the root crate stays a single package.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+crustsmith = { path = "../.." }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
