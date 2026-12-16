@@ -9,6 +9,10 @@ license = "MIT"
 name = "crustsmith-fuzz"
 path = "src/bin/fuzz.rs"
 
+[[bin]]
+name = "crustsmith-diff"
+path = "src/bin/diff.rs"
+
 [dependencies]
 # default-features off: we only need the std ChaCha RNG (StdRng), not the
 # OS-entropy `rand::rng()`, which drags in getrandom (and its dlltool

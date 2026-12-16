@@ -48,3 +48,43 @@ jobs:
         run: ./target/release/crustsmith-fuzz 50 1000 --std cobol2002
       - name: Fuzz (cobol85 dialect, 50 seeds)
         run: ./target/release/crustsmith-fuzz 50 2000 --std cobol85
+
+  diff:
+    name: Differential fuzz (gcobol, cobol2rust, ferrobol vs GnuCOBOL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GnuCOBOL and gcobol
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnucobol gcobol python3
+          cobc --version | head -1
+          gcobol --version | head -1
+      - name: Build (release)
+        run: cargo build --release --locked
+      - name: gcobol vs GnuCOBOL (200 seeds, must be green)
+        run: ./target/release/crustsmith-diff 200 1 --compilers gcobol --work diff-gcobol
+      - name: Fetch and build cobol2rust and ferrobol (main)
+        run: |
+          git clone --depth 1 https://github.com/iladin/cobol2rust "$RUNNER_TEMP/cobol2rust"
+          git clone --depth 1 https://github.com/iladin/ferrobol "$RUNNER_TEMP/ferrobol"
+          # ferrobol's rust-toolchain.toml pins a Windows toolchain
+          (cd "$RUNNER_TEMP/ferrobol" && RUSTUP_TOOLCHAIN=stable cargo build --release)
+      - name: cobol2rust vs GnuCOBOL (100 seeds, informational)
+        continue-on-error: true
+        run: |
+          ./target/release/crustsmith-diff 100 1 --compilers cobol2rust \
+            --cobol2rust "$RUNNER_TEMP/cobol2rust/cobol2rust.py" --work diff-cobol2rust
+      - name: ferrobol vs GnuCOBOL (100 seeds, informational)
+        continue-on-error: true
+        run: |
+          ./target/release/crustsmith-diff 100 1 --compilers ferrobol \
+            --ferrobol "$RUNNER_TEMP/ferrobol/target/release/ferrobol" --work diff-ferrobol
+      - name: Keep the reduced failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crustsmith-diff
+          path: diff-*/
+          if-no-files-found: ignore

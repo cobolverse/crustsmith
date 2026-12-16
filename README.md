@@ -117,7 +117,7 @@ from the seed (the word bank keeps a payroll/accounts-receivable flavor: `CUSTOM
 
 ```console
 $ crustsmith --seed 42 | sha256sum
-58dd2257ea4084f2...    # run twice: byte-identical output, every time
+4e03b66a6f3f0ad5...    # run twice: byte-identical output, every time
 ```
 
 ## Guarantees
@@ -193,6 +193,21 @@ Some valid forms crash a released compiler. crustsmith leaves them out unless yo
 |---|---|
 | GnuCOBOL 3.1.2: after a `CALL` to an `IS INITIAL` program in the same source file, the caller's next `COMPUTE` dies with SIGSEGV (two source files work) | [`tools/repro/initial-compute.cbl`](tools/repro/initial-compute.cbl) |
 
+`crustsmith-diff` (below) keeps its own list for the compilers it compares against GnuCOBOL, and
+leaves those forms out of each compiler's profile unless it gets `--known-bugs`:
+
+| Compiler | Bug | Reproducer |
+|---|---|---|
+| gcobol 15.2 | SIGSEGV in a `COMPUTE ... ON SIZE ERROR` that runs before the first one in the source has run | [`gcobol-size-error-order.cbl`](tools/repro/gcobol-size-error-order.cbl) |
+| gcobol 15.2 | SIGSEGV in the caller's `COMPUTE ... ON SIZE ERROR` after the called program took `ON SIZE ERROR` | [`gcobol-size-error-after-call.cbl`](tools/repro/gcobol-size-error-after-call.cbl) |
+| gcobol 15.2 | wrong result: subtracting a product with a compound factor (`B - X * Y * Z`, `(A + B) * C - D`) gives 0 or 1 and misses the size error | [`gcobol-product-subtraction.cbl`](tools/repro/gcobol-product-subtraction.cbl) |
+| gcobol 15.2 | `DIVIDE ... REMAINDER` with a negative dividend takes `ON SIZE ERROR` and stores remainder 0 | [`gcobol-remainder-negative.cbl`](tools/repro/gcobol-remainder-negative.cbl) |
+| gcobol 15.2 | SIGSEGV in `DIVIDE ... REMAINDER` into a `LINKAGE SECTION` item | [`gcobol-remainder-linkage.cbl`](tools/repro/gcobol-remainder-linkage.cbl) |
+| gcobol 15.2 | rejects the class condition `x IS NOT class-name` (`x NOT class-name` compiles) | [`gcobol-is-not-class.cbl`](tools/repro/gcobol-is-not-class.cbl) |
+| cobol2rust v0.3.0 | `STRING` space-fills the rest of the receiver (it must leave it alone). Not gated | [`cobol2rust-string-pads.cbl`](tools/repro/cobol2rust-string-pads.cbl) |
+| cobol2rust v0.3.0 | a `COMPUTE` with a 17-digit result is done in `f64` and loses its low digits (its known A11/M11 issue). Not gated | [`cobol2rust-f64-compute.cbl`](tools/repro/cobol2rust-f64-compute.cbl) |
+| ferrobol main | a packed `VALUE` loses a digit (`549398.711` holds `549398.071`), `MOVE` does not truncate to the `PICTURE`, positive signed items display without `+`, `DISPLAY` drops trailing spaces. Not gated: these are most of ferrobol's DIFFs today | [`ferrobol-display-and-move.cbl`](tools/repro/ferrobol-display-and-move.cbl) |
+
 ## Quick start
 
 ### Build
@@ -228,7 +243,7 @@ Verified with GnuCOBOL 3.1.2 on Rust `stable-x86_64-pc-windows-gnu`:
 | …under `cobol85` | `crustsmith-fuzz 150 1000 --std cobol85` | **150/150** |
 | …under `cobol2002` | `crustsmith-fuzz 150 1000 --std cobol2002` | **150/150** |
 | …under `cobol2014` | `crustsmith-fuzz 150 1000 --std cobol2014` | **150/150** |
-| Unit tests (determinism, validity, line length, dialects, audit forms) | `cargo test --lib` | **15/15** |
+| Unit tests (determinism, validity, line length, dialects, audit forms, profiles, reducer) | `cargo test --lib` | **21/21** |
 | CI on every push | `.github/workflows/ci.yml` | build + tests + 1000-seed check + GnuCOBOL fuzz (default, cobol85, cobol2002) |
 
 The end-to-end rows were rerun on Linux (GnuCOBOL 3.1.2) for the audit forms.
@@ -236,7 +251,41 @@ The end-to-end rows were rerun on Linux (GnuCOBOL 3.1.2) for the audit forms.
 Tagged releases (`.github/workflows/release.yml`) ship linux/windows/macos binaries of
 `crustsmith` and `crustsmith-fuzz`.
 
-**Differential testing.** `tools/difftest.py` runs crustsmith and the Python cobsmith over the same
+## Differential fuzzing: gcobol, cobol2rust, ferrobol
+
+`crustsmith-diff` runs the same generated program through GnuCOBOL (the reference) and through
+each compiler under test, and compares what they print:
+
+```console
+$ target/release/crustsmith-diff 300 1 --compilers gcobol,cobol2rust,ferrobol \
+    --cobol2rust ~/cobol2rust/cobol2rust.py --ferrobol ~/ferrobol/target/release/ferrobol
+300 seeds from 1 (reference: GnuCOBOL)
+  gcobol     300 same
+  cobol2rust 298 same, 2 DIFF
+  ferrobol   78 same, 222 DIFF
+```
+
+Each compiler gets programs from its own profile (below), with the forms whose output the
+standard leaves to the implementation turned off (`Feature::ImplDefined`): invalid numeric data,
+`LOW-`/`HIGH-VALUES`, binary items, `STRING`/`UNSTRING` into their own source, tables
+nobody gave a value (they are zeroed first), and arithmetic overflow (arithmetic gets `ON SIZE ERROR
+DISPLAY "SIZE ERROR"` instead, where the compiler supports it). Outcomes are `same`, `DIFF`,
+`CRASH`, `BROKEN` (a translator wrote code its back end rejects), `REJECT` (a bug for gcobol; "not
+supported yet" for the subset compilers, grouped by reason) and `skip` (GnuCOBOL failed). The first
+failure per compiler and outcome is shrunk statement by statement and kept under `--work` with both
+outputs. Tools are found with `--cobc`, `--gcobol`, `--cobol2rust`, `--python`, `--rustc` and
+`--ferrobol`, or the matching environment variables (`COBC`, `GCOBOL`, ...).
+
+Reference: GnuCOBOL 3.2 (Ubuntu 26.04). CI runs the gcobol comparison on every push (it must stay
+green) and the cobol2rust and ferrobol ones against their current `main` for information.
+
+| Compiler | Profile | Result (seeds 1-300, 2026-12-15) |
+|---|---|---|
+| gcobol 15.2 (Ubuntu 26.04 `apt install gcobol`) | everything except `CALL`, class names and the gated bugs above | **300/300 same** (before the gates: 66/100, with 25 SIGSEGVs) |
+| cobol2rust v0.3.0 | `--compat cobol2rust` without `ON SIZE ERROR` | **298/300 same**; the two DIFFs are its `f64` `COMPUTE` (seed 172) and `STRING` padding (seed 242) |
+| ferrobol main (03a98c3) | `--compat ferrobol` | every program compiles; **78/300 same**, and the DIFFs are mostly the four divergences in the bug table |
+
+**Structural differential.** `tools/difftest.py` runs crustsmith and the Python cobsmith over the same
 seed range and compares aggregate structure (statement mix, block depth, paragraph count). Since
 crustsmith is a superset, it checks that cobsmith's *core* verbs are still covered and that block
 depth is comparable — warning if a core statement type vanishes:
@@ -287,6 +336,8 @@ v0.3.0 after the audit forms landed: seeds 2200-2299 and 1-300 transpile clean
 the default grammar, so every guarantee above still holds -- the GnuCOBOL
 fuzzing results are unaffected.
 
+| `--compat ferrobol` | `SECTION`s, `PERFORM VARYING` and tables, `PERFORM THRU` and `GO TO`, files and `SORT`, `CALL`, binary usages, class names, `ON SIZE ERROR`, `REMAINDER`, `END-STRING`/`END-UNSTRING`, `VALUE ALL`/`QUOTE`, negative literals, `SET ... TO TRUE`; writes `S9(n)` rather than `S999` and `USAGE PACKED-DECIMAL` rather than a bare `PACKED-DECIMAL` | what ferrobol's parser accepts at 03a98c3 (2026-12-15): 100/100 programs compile |
+
 The individual switches (`--no-redefines`, `--no-conditions`, `--no-sort`,
 `--no-binary`, `--no-group-occurs`, `--no-calls`, `--no-class-names`)
 exist for other targets with their own subsets.
@@ -298,7 +349,10 @@ crustsmith/
 ├── src/
 │   ├── lib.rs          # generator + structural checker (library)
 │   ├── main.rs         # crustsmith CLI
-│   └── bin/fuzz.rs     # crustsmith-fuzz: GnuCOBOL harness + minimizer
+│   ├── exec.rs         # run a process with a timeout
+│   ├── reduce.rs       # statement-level reducer shared by the harnesses
+│   ├── bin/fuzz.rs     # crustsmith-fuzz: GnuCOBOL harness + minimizer
+│   └── bin/diff.rs     # crustsmith-diff: gcobol / cobol2rust / ferrobol vs GnuCOBOL
 ├── tools/
 │   ├── difftest.py     # differential structural comparison vs cobsmith
 │   └── repro/          # reproducers for compiler bugs crustsmith found
@@ -306,7 +360,7 @@ crustsmith/
 │   └── sample.cbl      # a real generated program (seed 42)
 ├── assets/             # README artwork
 └── .github/workflows/
-    ├── ci.yml          # build + unit tests + 1000-seed check + GnuCOBOL fuzz
+    ├── ci.yml          # build + unit tests + 1000-seed check + GnuCOBOL fuzz + diff
     └── release.yml     # tagged releases: linux/windows/macos binaries
 ```
 
