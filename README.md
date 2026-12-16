@@ -143,7 +143,16 @@ hard part. crustsmith is built around the failure modes that make random-program
 </p>
 
 The library (`src/lib.rs`) emits; the harness (`src/bin/fuzz.rs`) verifies. Each seed goes through
-**generate → structural check → `cobc` compile → run under timeout**. On failure, a delta-debugging
+**generate → structural check → `cobc` compile → run under timeout**.
+
+The structural check and the reducer read programs with
+[cobfront](https://github.com/iladin/cobfront), the COBOL parser shared with ferrobol and cobol2rust:
+a program passes when it parses the way GnuCOBOL reads it, every name it uses is declared in its own
+program, every IF / EVALUATE / inline PERFORM / READ ends in its END-verb, and nothing divides by a
+literal zero. The reducer cuts whole sentences and statements, nested ones included, by the spans
+cobfront records for them (`Statement::end`), and falls back to scanning lines for a program cobfront
+can't parse. cobfront is vendored in `vendor/cobfront` (cargo can't fetch SHA-256 git repositories);
+`scripts/sync-cobfront.sh ../cobfront` updates it, and `vendor/cobfront/COMMIT` says from which commit. On failure, a delta-debugging
 minimizer strips statements and blocks while the failure mode persists and writes the smallest
 reproducer to `<work>/<pid>.min.cbl` — the difference between "the fuzzer found something" and
 "the fuzzer found a bug you can file."
@@ -243,7 +252,7 @@ Verified with GnuCOBOL 3.1.2 on Rust `stable-x86_64-pc-windows-gnu`:
 | …under `cobol85` | `crustsmith-fuzz 150 1000 --std cobol85` | **150/150** |
 | …under `cobol2002` | `crustsmith-fuzz 150 1000 --std cobol2002` | **150/150** |
 | …under `cobol2014` | `crustsmith-fuzz 150 1000 --std cobol2014` | **150/150** |
-| Unit tests (determinism, validity, line length, dialects, audit forms, profiles, reducer) | `cargo test --lib` | **21/21** |
+| Unit tests (determinism, validity, line length, dialects, audit forms, profiles, checker, reducer) | `cargo test --lib` | **22/22** |
 | CI on every push | `.github/workflows/ci.yml` | build + tests + 1000-seed check + GnuCOBOL fuzz (default, cobol85, cobol2002) |
 
 The end-to-end rows were rerun on Linux (GnuCOBOL 3.1.2) for the audit forms.
@@ -347,10 +356,11 @@ exist for other targets with their own subsets.
 ```text
 crustsmith/
 ├── src/
-│   ├── lib.rs          # generator + structural checker (library)
+│   ├── lib.rs          # generator + structural checker (library; parses with cobfront)
 │   ├── main.rs         # crustsmith CLI
 │   ├── exec.rs         # run a process with a timeout
 │   ├── reduce.rs       # statement-level reducer shared by the harnesses
+├── vendor/cobfront/    # the COBOL parser (scripts/sync-cobfront.sh)
 │   ├── bin/fuzz.rs     # crustsmith-fuzz: GnuCOBOL harness + minimizer
 │   └── bin/diff.rs     # crustsmith-diff: gcobol / cobol2rust / ferrobol vs GnuCOBOL
 ├── tools/

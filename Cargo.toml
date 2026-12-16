@@ -18,6 +18,9 @@ path = "src/bin/diff.rs"
 # OS-entropy `rand::rng()`, which drags in getrandom (and its dlltool
 # dependency on Windows).
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
+# the COBOL front end (https://github.com/iladin/cobfront), vendored by
+# scripts/sync-cobfront.sh: cargo can't fetch SHA-256 git repositories
+cobfront = { path = "vendor/cobfront" }
 
 [profile.release]
 opt-level = 2
