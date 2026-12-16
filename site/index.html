@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crustsmith: csmith for COBOL</title>
+<meta name="description" content="Random, valid, seed-reproducible COBOL programs for fuzzing compilers. Try the real generator in your browser: it is compiled to WebAssembly.">
+<meta property="og:title" content="crustsmith: csmith for COBOL">
+<meta property="og:description" content="Random, valid, seed-reproducible COBOL programs for fuzzing compilers. The real generator runs in your browser.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#070d0a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23070d0a'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='700' fill='%2300ff88' text-anchor='middle'%3E*%3E%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#playground">Skip to the playground</a>
+
+<header class="top">
+  <a class="brand" href="#"><span class="prompt">&gt;</span> crustsmith</a>
+  <nav>
+    <a href="#playground">Playground</a>
+    <a href="#guarantees">Guarantees</a>
+    <a href="#coverage">Coverage</a>
+    <a href="#grammar">Grammar</a>
+    <a href="#bugs">Bugs found</a>
+    <a href="#start">Quick start</a>
+    <a class="gh" href="https://github.com/iladin/crustsmith">GitHub</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero">
+  <div class="hero-text">
+    <p class="kicker">csmith, for COBOL</p>
+    <h1>Random COBOL that <em>compiles</em>,<br><em>runs</em>, and <em>reproduces</em>.</h1>
+    <p class="lede">crustsmith writes random but well-formed COBOL programs from a single integer
+      seed. No syntax errors, no division by zero, no runaway loops, no out-of-range subscripts.
+      Every seed gets past the parser and into the parts of a compiler where the bugs live.</p>
+    <div class="cta">
+      <a class="btn primary" href="#playground">Generate a program</a>
+      <a class="btn" href="https://github.com/iladin/crustsmith">Source on GitHub</a>
+    </div>
+    <ul class="facts">
+      <li><b>1000/1000</b> seeds pass the structural check in CI</li>
+      <li><b>300/300</b> compile and run to exit 0 under GnuCOBOL</li>
+      <li><b>4</b> dialects: GnuCOBOL default, COBOL-85, 2002, 2014</li>
+    </ul>
+  </div>
+  <div class="hero-term" aria-hidden="true">
+    <div class="term-bar"><i></i><i></i><i></i><span>crustsmith --seed <span id="hero-seed">42</span></span></div>
+    <pre id="hero-code" class="hl"></pre>
+  </div>
+</section>
+
+<section id="playground" class="band">
+  <div class="section-head">
+    <h2>Playground</h2>
+    <p>This is the real generator, the same Rust library as the CLI, compiled to WebAssembly.
+      A seed here gives the byte-for-byte program that <code>crustsmith</code> gives on your machine.
+      Nothing leaves your browser.</p>
+  </div>
+
+  <div class="play">
+    <form class="controls" id="controls" onsubmit="return false">
+      <label class="field">
+        <span>Seed</span>
+        <span class="seed-row">
+          <input id="seed" type="number" min="0" max="4294967295" step="1" value="42" inputmode="numeric">
+          <button type="button" id="dice" class="icon" title="Random seed" aria-label="Random seed">&#x2684;</button>
+        </span>
+      </label>
+      <div class="seed-step">
+        <button type="button" id="prev" title="Previous seed">&larr; seed&minus;1</button>
+        <button type="button" id="next" title="Next seed">seed+1 &rarr;</button>
+      </div>
+
+      <label class="field">
+        <span>Statements <output id="stmts-out">40</output></span>
+        <input id="stmts" type="range" min="5" max="300" step="5" value="40">
+      </label>
+
+      <label class="field">
+        <span>Dialect <code>--std</code></span>
+        <select id="dialect">
+          <option value="0">GnuCOBOL default</option>
+          <option value="1">cobol85</option>
+          <option value="2">cobol2002</option>
+          <option value="3">cobol2014</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Target profile <code>--compat</code></span>
+        <select id="compat">
+          <option value="">none: full grammar</option>
+          <option value="cobol2rust">cobol2rust</option>
+        </select>
+      </label>
+
+      <fieldset class="toggles">
+        <legend>Grammar</legend>
+        <label><input type="checkbox" data-flag="0" checked> tables &amp; VARYING</label>
+        <label><input type="checkbox" data-flag="1" checked> file I/O</label>
+        <label><input type="checkbox" data-flag="4" checked> SORT</label>
+        <label><input type="checkbox" data-flag="2" checked> REDEFINES</label>
+        <label><input type="checkbox" data-flag="3" checked> level-88</label>
+        <label><input type="checkbox" data-flag="6" checked> BINARY / COMP-5</label>
+        <label><input type="checkbox" data-flag="7" checked> group OCCURS</label>
+        <label><input type="checkbox" data-flag="8" checked> CALL</label>
+        <label><input type="checkbox" data-flag="9" checked> CLASS names</label>
+        <label><input type="checkbox" data-flag="5" checked> coverage guidance</label>
+        <label class="warn"><input type="checkbox" id="knownbugs"> known compiler bugs</label>
+      </fieldset>
+    </form>
+
+    <div class="viewer">
+      <div class="viewer-bar">
+        <div class="stats" id="stats" aria-live="polite"></div>
+        <div class="actions">
+          <button type="button" id="copy">Copy</button>
+          <button type="button" id="download">Download .cbl</button>
+          <button type="button" id="share">Copy link</button>
+        </div>
+      </div>
+      <div class="cmd"><span class="dollar">$</span> <code id="cmdline">crustsmith --seed 42</code></div>
+      <div class="code-wrap">
+        <pre class="gutter" id="gutter" aria-hidden="true"></pre>
+        <pre class="code hl" id="code" tabindex="0" aria-label="Generated COBOL program"></pre>
+      </div>
+      <p class="legend"><span class="sw seq"></span> sequence area (cols 1&ndash;6)
+        <span class="sw ind"></span> indicator (col 7)
+        <span class="sw b72"></span> column 72: fixed format ends here</p>
+    </div>
+  </div>
+</section>
+
+<section id="guarantees">
+  <div class="section-head">
+    <h2>Built to survive a real compiler</h2>
+    <p>Random generation is easy. Random generation that a compiler accepts and a runtime finishes is
+      the hard part. Each guarantee closes a way that naive fuzzing wastes its time.</p>
+  </div>
+  <div class="cards">
+    <article><h3>Valid syntax</h3><p>Emitted from the grammar, wrapped at column 72, fixed format. Nothing dies on line 1.</p><code>grammar-only emission</code></article>
+    <article><h3>No division by zero</h3><p>Divisors are non-zero literals and <code>COMPUTE</code> denominators are guarded.</p><code>nonzero literals</code></article>
+    <article><h3>No infinite loops</h3><p><code>PERFORM … UNTIL</code> counters are read-only to the loop body and bounded.</p><code>bounded counters</code></article>
+    <article><h3>No out-of-range subscripts</h3><p>Every subscript is kept inside its <code>OCCURS</code> range.</p><code>constrained indices</code></article>
+    <article><h3>No type confusion</h3><p>Numeric moves to numeric, alphanumeric to alphanumeric, and <code>REDEFINES</code> groups match real storage.</p><code>typed MOVEs</code></article>
+    <article><h3>Acyclic control flow</h3><p>A <code>GO TO</code> only jumps forward to its paragraph's exit, which is always performed <code>THRU</code>.</p><code>forward-only PERFORM graph</code></article>
+    <article><h3>Reproducible</h3><p>Every random choice flows from one seed. A crash on seed 1729 is a crash on seed 1729 forever.</p><code>ChaCha StdRng</code></article>
+    <article><h3>Checked before it ships</h3><p>A structural checker validates declarations, balance and literals. The playground runs it on every program.</p><code>--check</code></article>
+  </div>
+  <figure class="pipeline">
+    <img src="assets/pipeline.svg" alt="The fuzz loop: a seed is generated, structurally checked, compiled with cobc and run under a timeout. On failure a delta-debugging minimizer shrinks the program to the smallest reproducer." loading="lazy">
+    <figcaption><code>crustsmith-fuzz</code>: generate, check, compile, run. On a failure the delta-debugging minimizer writes the smallest program that still fails.</figcaption>
+  </figure>
+</section>
+
+<section id="coverage" class="band">
+  <div class="section-head">
+    <h2>Coverage guidance, measured live</h2>
+    <p>Left alone, random generation is rich-get-richer: <code>MOVE</code> and <code>DISPLAY</code> pile up and rare
+      statements starve. crustsmith tracks what it has emitted and leans toward what it hasn't.
+      Generate a corpus right here and compare the statement mix with guidance on and off.</p>
+  </div>
+  <div class="cov-controls">
+    <label>Programs <select id="cov-n"><option>50</option><option selected>200</option><option>1000</option></select></label>
+    <label>Statements each <select id="cov-s"><option>20</option><option selected>40</option><option>100</option></select></label>
+    <button type="button" class="btn primary" id="cov-run">Generate corpus</button>
+    <span class="cov-meta" id="cov-meta"></span>
+  </div>
+  <div class="chart" id="chart" role="img" aria-label="Statement mix with and without coverage guidance"></div>
+  <p class="note">Counted from the generated text: the leading verb of each procedure-division line, over seeds
+    1 to N. <span class="key on"></span> guidance on (default) <span class="key off"></span> <code>--no-coverage</code></p>
+</section>
+
+<section id="grammar">
+  <div class="section-head">
+    <h2>Grammar surface</h2>
+    <p>A superset of <a href="https://github.com/iladin/cobsmith">cobsmith</a>'s grammar, grown to cover the forms that
+      every corpus in the 2026-12-11 COBOL feature audit uses. A unit test checks that each of those forms is generated.</p>
+  </div>
+  <div class="grammar">
+    <div><h3>IDENTIFICATION</h3><p><code>PROGRAM-ID</code> (with <code>IS RECURSIVE</code> on called programs), seed-stamped comment, several programs per file closed by <code>END PROGRAM</code>.</p></div>
+    <div><h3>ENVIRONMENT</h3><p><code>SOURCE-COMPUTER</code>, <code>OBJECT-COMPUTER</code>, <code>SPECIAL-NAMES</code> with a <code>CLASS</code>, <code>FILE-CONTROL</code>, <code>SELECT … ASSIGN</code> for I/O and sort files.</p></div>
+    <div><h3>DATA</h3><p>Numeric and alphanumeric <code>PIC</code>s, <code>VALUE</code> with literals and figuratives, <code>OCCURS</code> on items and groups, <code>REDEFINES</code>, <code>FILLER</code>, level-88, <code>PACKED-DECIMAL</code>, <code>BINARY</code>, <code>COMP-5</code>, <code>BINARY-CHAR…DOUBLE</code>, <code>LINKAGE SECTION</code>.</p></div>
+    <div><h3>PROCEDURE</h3><p class="chips" id="verbs"></p></div>
+  </div>
+</section>
+
+<section id="dialects" class="band">
+  <div class="section-head">
+    <h2>Dialects and target profiles</h2>
+    <p>Fuzz a strict compiler, or a tool that accepts less than all of COBOL, without hand-trimming programs.</p>
+  </div>
+  <div class="two">
+    <div class="panel">
+      <h3><code>--std &lt;dialect&gt;</code></h3>
+      <p>Restricts the generator and passes <code>-std=</code> to <code>cobc</code>.</p>
+      <table>
+        <thead><tr><th>Dialect</th><th>Leaves out</th><th>Verified</th></tr></thead>
+        <tbody>
+          <tr><td>GnuCOBOL default</td><td>nothing</td><td>300/300</td></tr>
+          <tr><td><code>cobol85</code></td><td><code>BINARY-CHAR</code>-style usages, <code>RECURSIVE</code>, <code>GOBACK</code>, <code>COMP-5</code></td><td>150/150</td></tr>
+          <tr><td><code>cobol2002</code></td><td><code>COMP-5</code></td><td>150/150</td></tr>
+          <tr><td><code>cobol2014</code></td><td><code>COMP-5</code></td><td>150/150</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h3><code>--compat &lt;tool&gt;</code></h3>
+      <p>A profile per downstream tool, built from individual <code>--no-*</code> switches.</p>
+      <table>
+        <thead><tr><th>Profile</th><th>Leaves out</th><th>Verified</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/iladin/cobol2rust"><code>cobol2rust</code></a></td>
+            <td><code>REDEFINES</code>, level-88, <code>SORT</code>, binary usages, group <code>OCCURS</code>, <code>CALL</code>, class names</td>
+            <td>400/400 transpile under v0.3.0, 25/25 run</td></tr>
+        </tbody>
+      </table>
+      <p class="small">Switches: <code>--no-tables</code> <code>--no-files</code> <code>--no-redefines</code> <code>--no-conditions</code> <code>--no-sort</code>
+        <code>--no-binary</code> <code>--no-group-occurs</code> <code>--no-calls</code> <code>--no-class-names</code> <code>--no-coverage</code></p>
+    </div>
+  </div>
+</section>
+
+<section id="bugs">
+  <div class="section-head">
+    <h2>Bugs it found</h2>
+    <p>Valid COBOL that a released compiler gets wrong. crustsmith leaves these forms out unless you pass
+      <code>--known-bugs</code>, so a fuzz run on a stock toolchain stays green, and each one ships with a reproducer.</p>
+  </div>
+  <div class="bugs">
+    <article class="bug">
+      <div class="bug-head"><span class="tag crash">SIGSEGV</span><span class="who">GnuCOBOL 3.1.2</span></div>
+      <p>After a <code>CALL</code> to an <code>IS INITIAL</code> program in the same source file, the caller's next
+        <code>COMPUTE</code> crashes. Splitting the programs into two files works.</p>
+      <a href="https://github.com/iladin/crustsmith/blob/main/tools/repro/initial-compute.cbl">tools/repro/initial-compute.cbl</a>
+    </article>
+  </div>
+</section>
+
+<section id="start" class="band">
+  <div class="section-head">
+    <h2>Quick start</h2>
+    <p>One crate, one dependency (<code>rand</code>, default features off). Prebuilt Linux, Windows and macOS binaries
+      are attached to <a href="https://github.com/iladin/crustsmith/releases">tagged releases</a>.</p>
+  </div>
+  <div class="two">
+    <div class="term">
+      <div class="term-bar"><i></i><i></i><i></i><span>build and generate</span></div>
+<pre><span class="c"># build</span>
+<span class="p">$</span> git clone https://github.com/iladin/crustsmith
+<span class="p">$</span> cd crustsmith &amp;&amp; cargo build --release
+
+<span class="c"># one program, structurally validated</span>
+<span class="p">$</span> target/release/crustsmith --seed 7 --statements 60 --check
+
+<span class="c"># a corpus of 1000 programs</span>
+<span class="p">$</span> target/release/crustsmith --programs 1000 --outdir out/</pre>
+    </div>
+    <div class="term">
+      <div class="term-bar"><i></i><i></i><i></i><span>fuzz a compiler</span></div>
+<pre><span class="c"># generate → cobc → run, 300 seeds</span>
+<span class="p">$</span> target/release/crustsmith-fuzz 300
+
+<span class="c"># the same, against a strict dialect</span>
+<span class="p">$</span> target/release/crustsmith-fuzz 300 --std cobol2002
+
+<span class="c"># shrink a failing program to a reproducer</span>
+<span class="p">$</span> target/release/crustsmith-fuzz --minimize bad.cbl</pre>
+    </div>
+  </div>
+  <p class="note">The harness finds GnuCOBOL through <code>--gnucobol &lt;root&gt;</code>, <code>$GNUCOBOL_ROOT</code>, or
+    <code>cobc</code> on <code>PATH</code>. On Ubuntu: <code>apt install gnucobol3</code>.</p>
+</section>
+
+<section id="family">
+  <div class="section-head">
+    <h2>Part of a COBOL toolbox</h2>
+    <p>crustsmith generates the programs. These tools consume them.</p>
+  </div>
+  <div class="cards family">
+    <a class="card-link" href="https://github.com/iladin/cobsmith"><h3>cobsmith</h3><p>The Python original. crustsmith is a Rust rewrite and superset (seeds are per tool).</p></a>
+    <a class="card-link" href="https://github.com/iladin/cobol2rust"><h3>cobol2rust</h3><p>COBOL-to-Rust transpiler. <code>--compat cobol2rust</code> fuzzes it.</p></a>
+    <a class="card-link" href="https://github.com/iladin/ferrobol"><h3>ferrobol</h3><p>A COBOL compiler written in Rust.</p></a>
+    <a class="card-link" href="https://github.com/iladin/cobolc"><h3>cobolc</h3><p>A C compiler written in COBOL. It runs DOOM.</p></a>
+    <a class="card-link" href="https://iladin.github.io/Awesome-COBOL/"><h3>Awesome COBOL</h3><p>A curated list of COBOL compilers, tools and learning resources.</p></a>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>crustsmith is MIT licensed. <a href="https://github.com/iladin/crustsmith">github.com/iladin/crustsmith</a></p>
+  <p class="small">The playground runs <code>crustsmith.wasm</code>, built from this commit's source by the site's workflow.</p>
+</footer>
+
+<script src="app.js" type="module"></script>
+</body>
+</html>

@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="https://iladin.github.io/crustsmith/"><b>Try it in your browser</b></a> ·
   <a href="#what-is-this">What is this?</a> ·
   <a href="#see-it-in-action">See it in action</a> ·
   <a href="#guarantees">Guarantees</a> ·
