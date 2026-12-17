@@ -440,6 +440,9 @@ fn main() {
     let start = nums.get(1).copied().unwrap_or(1);
     let work = work.unwrap_or_else(|| std::env::temp_dir().join(format!("crustdiff-{}", std::process::id())));
     std::fs::create_dir_all(&work).expect("cannot create work dir");
+    // the compilers run inside per-program directories under it: a relative
+    // --work made every path wrong there and every program a "skip"
+    let work = std::fs::canonicalize(&work).expect("cannot resolve work dir");
     let h = Harness { tools, work: work.clone(), counter: std::cell::Cell::new(0) };
 
     // tally[compiler][kind] = count; reasons[compiler][first line] = count

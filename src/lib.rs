@@ -2235,33 +2235,6 @@ impl Cobsmith {
     }
 }
 
-// ------------------------------------------------------------------ checking
-
-fn reserved(word: &str) -> bool {
-    const RESERVED: &[&str] = &[
-        "ADD", "ALL", "AND", "ASCENDING", "AT", "AUTHOR", "BY", "CALL",
-        "CLOSE", "COMPUTE", "COMP-3", "DATA", "DELIMITED", "DIVIDE",
-        "DIVISION", "DISPLAY", "ELSE", "END", "END-EVALUATE", "END-IF",
-        "END-PERFORM", "END-READ", "END-STRING", "END-UNSTRING", "EQUAL",
-        "EVALUATE", "EXIT", "FOR", "FROM", "GIVING", "GREATER",
-        "HIGH-VALUES", "IDENTIFICATION", "IF", "INPUT", "INSPECT", "INTO",
-        "IS", "KEY", "LESS", "LOW-VALUES", "MOVE", "MULTIPLY", "NOT",
-        "OCCURS", "OPEN", "OR", "OTHER", "OUTPUT", "PERFORM", "PIC",
-        "PICTURE", "PROCEDURE", "PROGRAM-ID", "READ", "REMAINDER",
-        "ROUNDED", "RUN", "SECTION", "SET", "SIZE", "SORT", "SPACE",
-        "STOP", "STRING", "SUBTRACT", "TALLYING", "THAN", "THEN", "TIMES",
-        "TO", "TRUE", "UNSTRING", "UNTIL", "UP", "USAGE", "USING", "VALUE",
-        "VALUES", "VARYING", "WHEN", "WITH", "WORKING-STORAGE", "WRITE",
-        "ZERO", "ZEROES", "ZEROS",
-        // procedure structure, CALL, figurative constants
-        "GO", "GOBACK", "THRU", "THROUGH", "PROGRAM", "REFERENCE", "CONTENT",
-        "SPACES", "QUOTE", "QUOTES", "HIGH-VALUE", "LOW-VALUE", "LINKAGE",
-        "INITIAL", "RECURSIVE", "ON", "ERROR", "END-ADD", "END-SUBTRACT", "END-MULTIPLY",
-        "END-DIVIDE", "END-COMPUTE", "CONTINUE",
-    ];
-    RESERVED.contains(&word)
-}
-
 /// Split into tokens: quoted strings, runs of non-whitespace, and (only when
 /// `with_ws`) runs of whitespace. Mirrors Python's `re.findall(r'"[^"]*"|\S+|\s+', s)`.
 fn tokenize(s: &str, with_ws: bool) -> Vec<String> {
@@ -2300,245 +2273,124 @@ fn tokenize(s: &str, with_ws: bool) -> Vec<String> {
     out
 }
 
-/// Identifier tokens: `[A-Za-z][A-Za-z0-9-]*`.
-fn ident_tokens(s: &str) -> Vec<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i].is_ascii_alphabetic() {
-            let start = i;
-            i += 1;
-            while i < b.len()
-                && (b[i].is_ascii_alphanumeric() || b[i] == b'-')
-            {
-                i += 1;
-            }
-            out.push(s[start..i].to_string());
-        } else {
-            i += 1;
+// ------------------------------------------------------------------ checking
+
+use cobfront::ast::{Cond, EvalObject, EvalSubject, Expr, LitKind, Operand, PerformKind, Program, Stmt};
+
+/// Parse a program with cobfront (https://github.com/iladin/cobfront), the
+/// COBOL front end shared with ferrobol and cobol2rust: GnuCOBOL's grammar,
+/// with every name resolved, as cobc reads it.
+pub fn parse(text: &str) -> cobfront::Parsed {
+    cobfront::parse_source(
+        text,
+        "program.cbl",
+        &mut cobfront::MemLoader::default(),
+        &cobfront::Options::default(),
+    )
+}
+
+/// Every program in a parsed unit, contained programs included.
+pub fn programs(unit: &cobfront::ast::SourceUnit) -> Vec<&Program> {
+    fn add<'a>(p: &'a Program, out: &mut Vec<&'a Program>) {
+        out.push(p);
+        for n in &p.nested {
+            add(n, out);
         }
+    }
+    let mut out = vec![];
+    for p in &unit.programs {
+        add(p, &mut out);
     }
     out
-}
-
-/// `^\d{2}\s+([A-Za-z][A-Za-z0-9-]*)` against a stripped line.
-fn level_decl(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    if b.len() < 4 || !b[0].is_ascii_digit() || !b[1].is_ascii_digit() {
-        return None;
-    }
-    let mut i = 2;
-    while i < b.len() && b[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    if i == 2 || i >= b.len() || !b[i].is_ascii_alphabetic() {
-        return None;
-    }
-    let start = i;
-    i += 1;
-    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'-') {
-        i += 1;
-    }
-    Some(s[start..i].to_string())
-}
-
-/// Structural sanity check: every opened block must be closed.
-pub fn check_balance(text: &str) -> Option<String> {
-    let mut stack: Vec<(&str, usize)> = Vec::new();
-    for (lineno, raw) in text.lines().enumerate() {
-        let s = raw.trim();
-        if s.is_empty() {
-            continue;
-        }
-        let head = s.split_whitespace().next().unwrap_or("").trim_end_matches('.');
-        match head {
-            "IF" => stack.push(("IF", lineno + 1)),
-            "PERFORM" => {
-                if s.contains(" UNTIL ") || s.contains(" VARYING ") {
-                    stack.push(("PERFORM", lineno + 1));
-                }
-            }
-            "EVALUATE" => stack.push(("EVALUATE", lineno + 1)),
-            "STRING" => stack.push(("STRING", lineno + 1)),
-            "UNSTRING" => stack.push(("UNSTRING", lineno + 1)),
-            "READ" => stack.push(("READ", lineno + 1)),
-            "END-IF"
-            | "END-PERFORM"
-            | "END-EVALUATE"
-            | "END-STRING"
-            | "END-UNSTRING"
-            | "END-READ" => {
-                let want = match head {
-                    "END-IF" => "IF",
-                    "END-PERFORM" => "PERFORM",
-                    "END-EVALUATE" => "EVALUATE",
-                    "END-UNSTRING" => "UNSTRING",
-                    "END-READ" => "READ",
-                    _ => "STRING",
-                };
-                // END-STRING / END-UNSTRING are optional: an open STRING or
-                // UNSTRING ends where its enclosing scope does
-                while stack.last().is_some_and(|&(k, _)| k != want && (k == "STRING" || k == "UNSTRING")) {
-                    stack.pop();
-                }
-                match stack.last() {
-                    Some(&(k, _ln)) if k == want => {
-                        stack.pop();
-                    }
-                    _ => return Some(format!("line {}: unexpected {}", lineno + 1, head)),
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(&(k, ln)) = stack.iter().rev().find(|(k, _)| *k != "STRING" && *k != "UNSTRING") {
-        return Some(format!("unclosed {} opened at line {}", k, ln));
-    }
-    None
-}
-
-/// Replace quoted string literals with spaces (keeps offsets irrelevant here).
-fn strip_quotes(s: &str) -> String {
-    let mut out = String::new();
-    let mut in_q = false;
-    for c in s.chars() {
-        if c == '\"' {
-            in_q = !in_q;
-            out.push(' ');
-        } else if in_q {
-            out.push(' ');
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn has_div_zero(proc: &str) -> bool {
-    let b = proc.as_bytes();
-    for i in 0..b.len() {
-        if b[i] == b'/' {
-            let mut j = i + 1;
-            while j < b.len() && b[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < b.len() && b[j] == b'0' {
-                let k = j + 1;
-                if k >= b.len()
-                    || !(b[k].is_ascii_alphanumeric() || b[k] == b'_')
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 /// Full structural validation:
-///   1. every IF/PERFORM/EVALUATE/STRING block is closed,
-///   2. every identifier used in the PROCEDURE DIVISION is declared,
-///   3. no division-by-zero literal survives.
+///   1. the program parses as GnuCOBOL reads it (cobfront), every name it
+///      uses declared in its own program,
+///   2. every IF/EVALUATE/inline PERFORM/READ ends in its scope terminator
+///      (END-IF...): the generator never relies on a period to close one,
+///   3. no division by a literal zero survives.
 ///
 /// Source may be lower or mixed case, and may hold several programs (a main
-/// program and the programs it CALLs, each ended by END PROGRAM): each
-/// program is checked against its own declarations.
+/// program and the programs it CALLs, each ended by END PROGRAM).
 pub fn check_program(text: &str) -> Option<String> {
-    let upper = text.to_ascii_uppercase();
-    let mut units: Vec<String> = Vec::new();
-    for line in upper.lines() {
-        let t = line.trim();
-        if t.starts_with("IDENTIFICATION DIVISION") || units.is_empty() {
-            units.push(String::new());
-        }
-        if t.starts_with("END PROGRAM") {
-            continue;
-        }
-        let u = units.last_mut().unwrap();
-        u.push_str(line);
-        u.push('\n');
+    let parsed = parse(text);
+    if parsed.has_errors() {
+        let d = parsed.diagnostics.iter().find(|d| d.severity == cobfront::diag::Severity::Error)?;
+        return Some(format!("line {}: {}", d.pos.line, d.message.trim_start_matches("cobfront: ")));
     }
-    for u in &units {
-        if let Some(err) = check_unit(u) {
-            return Some(err);
+    let lines: Vec<&str> = text.lines().collect();
+    for prog in programs(&parsed.unit) {
+        for st in prog.statements() {
+            let verb = match &st.stmt {
+                Stmt::If { .. } => "IF",
+                Stmt::Evaluate { .. } => "EVALUATE",
+                Stmt::Perform { body: Some(_), .. } => "PERFORM",
+                Stmt::Read { .. } => "READ",
+                _ => "",
+            };
+            if !verb.is_empty() && st.end.file == 0 {
+                let line = lines.get(st.end.line as usize - 1).copied().unwrap_or("");
+                let tail: String = line.chars().skip(st.end.col as usize - 1).collect();
+                if !tail.to_ascii_uppercase().starts_with(&format!("END-{}", verb)) {
+                    return Some(format!("unclosed {} opened at line {}", verb, st.pos.line));
+                }
+            }
+            if divides_by_zero(&st.stmt) {
+                return Some(format!("line {}: division by zero literal", st.pos.line));
+            }
         }
     }
     None
 }
 
-fn check_unit(text: &str) -> Option<String> {
-    if let Some(err) = check_balance(text) {
-        return Some(err);
+fn divides_by_zero(s: &Stmt) -> bool {
+    fn zero(e: &Expr) -> bool {
+        matches!(e, Expr::Operand { operand: Operand::Literal { lit } }
+            if lit.kind == LitKind::Numeric && lit.value.parse::<f64>().is_ok_and(|v| v == 0.0))
     }
-
-    let mut declared: HashSet<String> = HashSet::new();
-    let mut in_proc = false;
-    for raw in text.lines() {
-        let s = raw.trim();
-        if s.starts_with("PROCEDURE DIVISION") {
-            in_proc = true;
-            continue;
-        }
-        let m = level_decl(s);
-        if m.is_some() && !in_proc {
-            declared.insert(m.unwrap());
-        } else if !in_proc {
-            // FD/SD file names and level-88 condition names are declared
-            // without a level number, so the undeclared-identifier scan
-            // needs them too.
-            let name = if let Some(rest) = s.strip_prefix("FD ").or_else(|| s.strip_prefix("SD ")) {
-                rest.split_whitespace().next().unwrap_or("").trim_end_matches('.')
-            } else if let Some(rest) = s.strip_prefix("88 ").or_else(|| s.strip_prefix("CLASS ")) {
-                rest.split_whitespace().next().unwrap_or("")
-            } else {
-                ""
-            };
-            if !name.is_empty()
-                && name.chars().next().unwrap().is_ascii_alphabetic()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            {
-                declared.insert(name.to_string());
+    fn expr(e: &Expr) -> bool {
+        match e {
+            Expr::Binary { op, left, right } => {
+                (*op == cobfront::ast::BinOp::Div && zero(right)) || expr(left) || expr(right)
             }
-        } else if in_proc
-            && raw.starts_with("        ")
-            && !raw.starts_with("            ")
-        {
-            // area-A line in the procedure: a paragraph name (may end in '.')
-            let w = s.split_whitespace().next().unwrap_or("").trim_end_matches('.');
-            if !w.is_empty()
-                && w.chars().next().unwrap().is_ascii_alphabetic()
-                && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-                && !reserved(&w.to_uppercase())
-            {
-                declared.insert(w.to_string());
+            Expr::Neg { expr: x } | Expr::Plus { expr: x } => expr(x),
+            Expr::Operand { .. } => false,
+        }
+    }
+    fn cond(c: &Cond) -> bool {
+        match c {
+            Cond::Relation { left, right, .. } => expr(left) || expr(right),
+            Cond::Class { operand, .. } | Cond::Sign { operand, .. } => expr(operand),
+            Cond::Not { cond: c } => cond(c),
+            Cond::And { left, right } | Cond::Or { left, right } => cond(left) || cond(right),
+            _ => false,
+        }
+    }
+    match s {
+        Stmt::Compute { expr: e, .. } => expr(e),
+        Stmt::If { cond: c, .. } => cond(c),
+        Stmt::Perform { kind, .. } => match kind {
+            PerformKind::Until { cond: c, .. } => cond(c),
+            PerformKind::Varying { clauses, .. } => {
+                clauses.iter().any(|v| expr(&v.from) || expr(&v.by) || cond(&v.until))
             }
+            _ => false,
+        },
+        Stmt::Evaluate { subjects, whens, .. } => {
+            subjects.iter().any(|x| match x {
+                EvalSubject::Expr { expr: e } => expr(e),
+                EvalSubject::Cond { cond: c } => cond(c),
+                _ => false,
+            }) || whens.iter().flat_map(|w| w.conditions.iter().flatten()).any(|o| match o {
+                EvalObject::Cond { cond: c } => cond(c),
+                EvalObject::Value { from, thru, .. } => expr(from) || thru.as_ref().is_some_and(expr),
+                _ => false,
+            })
         }
+        Stmt::Search { whens, .. } => whens.iter().any(|w| cond(&w.cond)),
+        _ => false,
     }
-
-    let proc_start = text.find("PROCEDURE DIVISION")?;
-    let proc = strip_quotes(&text[proc_start..]);
-    for (idx, raw) in proc.lines().enumerate() {
-        if idx == 0 {
-            continue;
-        }
-        let s = raw.trim();
-        if s.is_empty() || s.starts_with("*>") {
-            continue;
-        }
-        for tok in ident_tokens(s) {
-            let u = tok.to_uppercase();
-            if reserved(&u) || declared.contains(&u) {
-                continue;
-            }
-            return Some(format!("undeclared identifier {} in: {}", tok, s));
-        }
-    }
-
-    if has_div_zero(&proc) {
-        return Some("division by zero literal".to_string());
-    }
-    None
 }
 
 #[cfg(test)]
@@ -2801,15 +2653,26 @@ mod tests {
         assert!(check_program(&bad).is_some());
     }
 
-    #[test]
-    fn balance_checker_catches_unclosed_if() {
-        let bad = "       PROCEDURE DIVISION.\n            IF X\n            STOP RUN.\n";
-        assert!(check_balance(bad).is_some());
+    fn wrap(body: &str) -> String {
+        format!("       IDENTIFICATION DIVISION.\n       PROGRAM-ID. T.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       01 X PIC 9 VALUE 1.\n       PROCEDURE DIVISION.\n{}            STOP RUN.\n", body)
     }
 
     #[test]
-    fn balance_checker_accepts_balanced() {
-        let ok = "       PROCEDURE DIVISION.\n            IF X\n            END-IF\n            STOP RUN.\n";
-        assert!(check_balance(ok).is_none());
+    fn checker_wants_scope_terminators() {
+        // valid COBOL (the period closes the IF), but the generator never does it
+        let bad = wrap("            IF X = 1\n            DISPLAY X.\n");
+        assert_eq!(check_program(&bad).as_deref(), Some("unclosed IF opened at line 7"));
+        let ok = wrap("            IF X = 1\n                DISPLAY X\n            END-IF\n");
+        assert_eq!(check_program(&ok), None);
+    }
+
+    #[test]
+    fn checker_reports_parse_errors_and_division_by_zero() {
+        let bad = wrap("            MOVE TO X.\n");
+        assert!(check_program(&bad).unwrap().contains("line 7"));
+        let bad = wrap("            COMPUTE X = (X + 1) / 0.\n");
+        assert_eq!(check_program(&bad).as_deref(), Some("line 7: division by zero literal"));
+        // only a zero: dividing by 0.5 is fine
+        assert_eq!(check_program(&wrap("            COMPUTE X = X / 0.5.\n")), None);
     }
 }

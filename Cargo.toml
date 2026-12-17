@@ -18,6 +18,9 @@ path = "src/bin/diff.rs"
 # OS-entropy `rand::rng()`, which drags in getrandom (and its dlltool
 # dependency on Windows).
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
+# the COBOL front end, pinned to a commit on its main. default-features off:
+# only the library (no CLI, no serde), so the playground's wasm stays small.
+cobfront = { git = "https://github.com/iladin/cobfront", rev = "78521b1650cb53905c3c252bf020ea120935dc14", default-features = false }
 
 [profile.release]
 opt-level = 2

@@ -15,8 +15,9 @@ fn is_closer(head: &str) -> bool {
     )
 }
 
-/// Segment the PROCEDURE DIVISION body into top-level statement units,
-/// returning inclusive [start, end] line indices (absolute in `lines`).
+/// Without a parse: segment the PROCEDURE DIVISION body into top-level
+/// statement units, returning inclusive [start, end] line indices (absolute
+/// in `lines`).
 fn segment_procedure(lines: &[String]) -> Vec<(usize, usize)> {
     let mut units = Vec::new();
     let mut in_proc = false;
@@ -94,8 +95,8 @@ fn head_of(s: &str) -> String {
     s.split_whitespace().next().unwrap_or("").trim_end_matches('.').to_ascii_uppercase()
 }
 
-/// Every statement in the procedure division, nested ones included, as
-/// inclusive line ranges. A statement with a scope (IF ... END-IF, or any
+/// Without a parse: every statement in the procedure division, nested ones
+/// included, as inclusive line ranges. A statement with a scope (IF ... END-IF, or any
 /// verb followed by an AT END / ON SIZE ERROR phrase) runs to its END-verb.
 fn segment_nested(lines: &[String]) -> Vec<(usize, usize)> {
     let mut units = Vec::new();
@@ -162,13 +163,53 @@ fn segment_nested(lines: &[String]) -> Vec<(usize, usize)> {
     units
 }
 
+/// Sentences and statements as cobfront reads them: inclusive 0-based line
+/// ranges from each one's first token to its last (`Statement::end`: the
+/// END-verb of a scoped statement). STOP RUN, GOBACK and EXIT, and the
+/// sentences holding them, are kept. None if the program does not parse.
+/// Inclusive 0-based line ranges.
+type Units = Vec<(usize, usize)>;
+
+fn segment_parsed(text: &str) -> Option<(Units, Units)> {
+    use cobfront::ast::Stmt;
+    let parsed = crate::parse(text);
+    if parsed.has_errors() {
+        return None;
+    }
+    let ends_run = |s: &Stmt| matches!(s, Stmt::Stop { .. } | Stmt::GoBack { .. } | Stmt::Exit { .. });
+    let (mut top, mut nested) = (Vec::new(), Vec::new());
+    for prog in crate::programs(&parsed.unit) {
+        let Some(pd) = &prog.procedure else { continue };
+        for sec in &pd.sections {
+            for para in &sec.paragraphs {
+                for sent in &para.sentences {
+                    let (Some(first), Some(last)) = (sent.statements.first(), sent.statements.last()) else {
+                        continue;
+                    };
+                    if first.pos.file == 0 && last.end.file == 0 && !sent.statements.iter().any(|st| ends_run(&st.stmt)) {
+                        top.push((first.pos.line as usize - 1, last.end.line as usize - 1));
+                    }
+                }
+            }
+        }
+        for st in prog.statements() {
+            if st.pos.file == 0 && st.end.file == 0 && !ends_run(&st.stmt) {
+                nested.push((st.pos.line as usize - 1, st.end.line as usize - 1));
+            }
+        }
+    }
+    Some((top, nested))
+}
+
 /// Greedily remove procedure statements, top-level sentences first and then
 /// nested statements, largest first, while `still_fails`
 /// holds for the smaller program; at most `budget` candidates are tried.
+/// Statements are found by parsing with cobfront; a program it can't parse
+/// is cut by lines instead.
 pub fn minimize<F: FnMut(&str) -> bool>(text: &str, budget: i32, mut still_fails: F) -> String {
     let lines: Vec<String> = text.lines().map(String::from).collect();
-    let mut units = segment_procedure(&lines);
-    let mut nested = segment_nested(&lines);
+    let (mut units, mut nested) =
+        segment_parsed(text).unwrap_or_else(|| (segment_procedure(&lines), segment_nested(&lines)));
     nested.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
     for u in nested {
         if !units.contains(&u) {
@@ -247,6 +288,22 @@ mod tests {
         assert!(u.contains(&(4, 5)), "{:?}", u); // DISPLAY with its continuation
         assert!(u.contains(&(6, 8)), "{:?}", u); // the nested IF
         assert!(u.contains(&(7, 7)), "{:?}", u); // a statement inside the IF
+    }
+
+    #[test]
+    fn parsed_segments_match_the_line_scanner() {
+        let prog = format!(
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. T.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       01 A PIC 9.\n       01 B PIC 9.\n       01 C PIC 9.\n{}",
+            PROG
+        );
+        let (top, nested) = segment_parsed(&prog).expect("parses");
+        let lines: Vec<String> = prog.lines().map(String::from).collect();
+        // every unit the line scanner finds, cobfront finds too
+        for u in segment_procedure(&lines).iter().chain(&segment_nested(&lines)) {
+            assert!(top.contains(u) || nested.contains(u), "{:?} missing: {:?} {:?}", u, top, nested);
+        }
+        // and STOP RUN's sentence stays whole
+        assert!(top.iter().chain(&nested).all(|&(_, e)| e < 18), "{:?} {:?}", top, nested);
     }
 
     #[test]
