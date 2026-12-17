@@ -151,8 +151,8 @@ a program passes when it parses the way GnuCOBOL reads it, every name it uses is
 program, every IF / EVALUATE / inline PERFORM / READ ends in its END-verb, and nothing divides by a
 literal zero. The reducer cuts whole sentences and statements, nested ones included, by the spans
 cobfront records for them (`Statement::end`), and falls back to scanning lines for a program cobfront
-can't parse. cobfront is vendored in `vendor/cobfront` (cargo can't fetch SHA-256 git repositories);
-`scripts/sync-cobfront.sh ../cobfront` updates it, and `vendor/cobfront/COMMIT` says from which commit. On failure, a delta-debugging
+can't parse. cobfront is a cargo git dependency pinned by `rev` in `Cargo.toml`; to update it, change
+`rev` and run `cargo update -p cobfront`. On failure, a delta-debugging
 minimizer strips statements and blocks while the failure mode persists and writes the smallest
 reproducer to `<work>/<pid>.min.cbl` — the difference between "the fuzzer found something" and
 "the fuzzer found a bug you can file."
@@ -360,7 +360,6 @@ crustsmith/
 │   ├── main.rs         # crustsmith CLI
 │   ├── exec.rs         # run a process with a timeout
 │   ├── reduce.rs       # statement-level reducer shared by the harnesses
-├── vendor/cobfront/    # the COBOL parser (scripts/sync-cobfront.sh)
 │   ├── bin/fuzz.rs     # crustsmith-fuzz: GnuCOBOL harness + minimizer
 │   └── bin/diff.rs     # crustsmith-diff: gcobol / cobol2rust / ferrobol vs GnuCOBOL
 ├── tools/
