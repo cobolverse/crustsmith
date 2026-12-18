@@ -240,6 +240,17 @@ pub enum Feature {
     NegativeLiterals,
     /// SET condition-name TO TRUE
     SetToTrue,
+    /// EVALUATE TRUE / EVALUATE FALSE with conditions in the WHENs (C04)
+    EvaluateTrue,
+    /// INSPECT ... REPLACING (T08)
+    InspectReplacing,
+    /// Reference modification `X(off:len)` on a MOVE's source or target,
+    /// sometimes with arithmetic in the offset (M07, M08, M09)
+    RefMod,
+    /// INITIALIZE, with or without REPLACING ... DATA BY (M12)
+    Initialize,
+    /// Hexadecimal literals `X"41"` (M18; COBOL 2002 and later)
+    HexLiterals,
 }
 
 /// Valid COBOL that a released compiler gets wrong. Off by default so a fuzz
@@ -282,6 +293,13 @@ impl Profile {
                     Feature::Calls,
                     Feature::ClassNames,
                     Feature::SizeError,
+                    // the audit's next tier (issue #1, action 2), not yet
+                    // checked against cobol2rust
+                    Feature::EvaluateTrue,
+                    Feature::InspectReplacing,
+                    Feature::RefMod,
+                    Feature::Initialize,
+                    Feature::HexLiterals,
                 ],
                 ..Profile::default()
             }),
@@ -302,6 +320,13 @@ impl Profile {
                     Feature::Calls,
                     Feature::NegativeLiterals,
                     Feature::SetToTrue,
+                    // the audit's next tier (issue #1, action 2), not yet
+                    // checked against ferrobol
+                    Feature::EvaluateTrue,
+                    Feature::InspectReplacing,
+                    Feature::RefMod,
+                    Feature::Initialize,
+                    Feature::HexLiterals,
                 ],
                 ..Profile::default()
             }),
@@ -1301,6 +1326,9 @@ impl Cobsmith {
     }
 
     fn s_move(&mut self, top: bool) {
+        if self.allows(Feature::Initialize) && self.rng.random_bool(0.08) {
+            return self.s_initialize(top);
+        }
         if self.rng.random::<f64>() < 0.5 {
             let d = self.pick_num();
             let r = self.rng.random::<f64>();
@@ -1334,13 +1362,91 @@ impl Cobsmith {
                 }
             } else if r < 0.7 {
                 let lit = self.alpha_literal(Some(&dv));
-                format!("\"{}\"", lit)
+                if self.allows(Feature::HexLiterals) && self.dialect.has_2002() && self.rng.random_bool(0.15) {
+                    // M18: the same text as a hexadecimal literal
+                    let hex: String = lit.bytes().map(|b| format!("{:02X}", b)).collect();
+                    format!("X\"{}\"", hex)
+                } else {
+                    format!("\"{}\"", lit)
+                }
             } else {
                 let i = self.rng.random_range(0..self.alpha.len());
-                self.alpha[i].name.clone()
+                let sv = self.alpha[i].clone();
+                // M07: a substring of the source (never of the target's own
+                // storage, where the overlap would be undefined)
+                if i != di && self.allows(Feature::RefMod) && self.rng.random_bool(0.3) {
+                    let span = self.ref_mod(&sv);
+                    format!("{}{}", sv.name, span)
+                } else {
+                    sv.name
+                }
             };
-            let dest = dv.name;
+            let mut dest = dv.name.clone();
+            // M08: into a substring of the target
+            if self.allows(Feature::RefMod) && !s.starts_with(&dest) && self.rng.random_bool(0.12) {
+                let span = self.ref_mod(&dv);
+                dest.push_str(&span);
+            }
             self.emit(&format!("MOVE {} TO {}", s, dest), None);
+        }
+        self.finish(top);
+    }
+
+    /// `(off:len)` inside an alphanumeric item of `v.int_digits` characters,
+    /// with literal bounds that always fit. The offset is sometimes written
+    /// as a sum (M09: arithmetic in the span), and the length is sometimes
+    /// left out (to the end of the item).
+    fn ref_mod(&mut self, v: &Var) -> String {
+        let n = v.int_digits.max(1);
+        let off = self.rng.random_range(1..=n);
+        let off_text = if off >= 2 && self.rng.random_bool(0.3) {
+            let a = self.rng.random_range(1..off);
+            format!("{} + {}", a, off - a)
+        } else {
+            off.to_string()
+        };
+        if self.rng.random_bool(0.2) {
+            format!("({}:)", off_text)
+        } else {
+            let len = self.rng.random_range(1..=n - off + 1);
+            format!("({}:{})", off_text, len)
+        }
+    }
+
+    /// INITIALIZE (M12): a record, a numeric item or an alphanumeric item,
+    /// sometimes with REPLACING ... DATA BY a value that fits.
+    fn s_initialize(&mut self, top: bool) {
+        let r = self.rng.random::<f64>();
+        if !self.records.is_empty() && r < 0.4 {
+            let i = self.rng.random_range(0..self.records.len());
+            let (a, b) = self.records[i].clone();
+            let rec = if self.rng.random_bool(0.5) { a } else { b };
+            let tail = match self.rng.random_range(0..4) {
+                0 => format!(" REPLACING NUMERIC DATA BY {}", self.rng.random_range(0..10)),
+                1 => {
+                    let ch = "ABCXYZ".as_bytes()[self.rng.random_range(0..6)] as char;
+                    format!(" REPLACING ALPHANUMERIC DATA BY \"{}\"", ch)
+                }
+                _ => String::new(),
+            };
+            self.emit(&format!("INITIALIZE {}{}", rec, tail), None);
+        } else if r < 0.7 {
+            let d = self.pick_num();
+            let tail = if self.rng.random_bool(0.3) {
+                format!(" REPLACING NUMERIC DATA BY {}", self.num_literal(Some(&d), false))
+            } else {
+                String::new()
+            };
+            self.emit(&format!("INITIALIZE {}{}", d.name, tail), None);
+        } else {
+            let i = self.rng.random_range(0..self.alpha.len());
+            let v = self.alpha[i].clone();
+            let tail = if self.rng.random_bool(0.3) {
+                format!(" REPLACING ALPHANUMERIC DATA BY \"{}\"", self.alpha_literal(Some(&v)))
+            } else {
+                String::new()
+            };
+            self.emit(&format!("INITIALIZE {}{}", v.name, tail), None);
         }
         self.finish(top);
     }
@@ -1611,6 +1717,9 @@ impl Cobsmith {
     }
 
     fn s_evaluate(&mut self, _top: bool) {
+        if self.allows(Feature::EvaluateTrue) && self.rng.random_bool(0.3) {
+            return self.s_evaluate_true();
+        }
         let i = self.rng.random_range(0..self.num.len());
         let v = self.num[i].name.clone();
         self.emit(&format!("EVALUATE {}", v), None);
@@ -1630,6 +1739,29 @@ impl Cobsmith {
         self.emit("END-EVALUATE", None);
     }
 
+    /// EVALUATE TRUE (or FALSE) with a condition in each WHEN (C04). With
+    /// FALSE, the first WHEN whose condition is false runs.
+    fn s_evaluate_true(&mut self) {
+        let subject = if self.rng.random_bool(0.25) { "FALSE" } else { "TRUE" };
+        self.emit(&format!("EVALUATE {}", subject), None);
+        self.depth += 1;
+        for _ in 0..self.rng.random_range(1..4) {
+            let c = self.cond(0);
+            self.emit(&format!("WHEN {}", c), None);
+            self.depth += 1;
+            self.simple_stmt(false);
+            self.depth -= 1;
+        }
+        if self.rng.random_bool(0.8) {
+            self.emit("WHEN OTHER", None);
+            self.depth += 1;
+            self.simple_stmt(false);
+            self.depth -= 1;
+        }
+        self.depth -= 1;
+        self.emit("END-EVALUATE", None);
+    }
+
     fn s_inspect(&mut self, top: bool) {
         let asubs: Vec<(String, usize)> = self
             .active_subs()
@@ -1644,6 +1776,11 @@ impl Cobsmith {
             let i = self.rng.random_range(0..self.alpha.len());
             self.alpha[i].name.clone()
         };
+        if self.allows(Feature::InspectReplacing) && self.rng.random_bool(0.35) {
+            let clause = self.replacing_clause();
+            self.emit(&format!("INSPECT {} REPLACING {}", v, clause), None);
+            return self.finish(top);
+        }
         let mut c = self.pick_num();
         if c.frac_digits > 0 && !self.allows(Feature::ImplDefined) {
             // count into an integer item; give up on this INSPECT if none
@@ -1658,6 +1795,25 @@ impl Cobsmith {
             None,
         );
         self.finish(top);
+    }
+
+    /// The REPLACING phrase of an INSPECT (T08): one-character operands, so
+    /// every form is valid on any alphanumeric item.
+    fn replacing_clause(&mut self) -> String {
+        const CHARS: &[u8] = b"ABCTUX0123456789-*";
+        let mut ch = || CHARS[self.rng.random_range(0..CHARS.len())] as char;
+        let (a, b, c) = (ch(), ch(), ch());
+        let mut out = match self.rng.random_range(0..4) {
+            0 => format!("CHARACTERS BY \"{}\"", b),
+            1 => format!("LEADING \"{}\" BY \"{}\"", a, b),
+            2 => format!("FIRST \"{}\" BY \"{}\"", a, b),
+            _ => format!("ALL \"{}\" BY \"{}\"", a, b),
+        };
+        if self.rng.random_bool(0.3) {
+            let at = if self.rng.random_bool(0.5) { "AFTER" } else { "BEFORE" };
+            out.push_str(&format!(" {} INITIAL \"{}\"", at, c));
+        }
+        out
     }
 
     fn s_string(&mut self, top: bool) {
@@ -2519,6 +2675,118 @@ mod tests {
         }
     }
 
+    /// `(<n>:` or `(<n> + <n>:`: a reference modification with literal bounds
+    fn has_ref_mod(t: &str) -> bool {
+        t.match_indices('(').any(|(i, _)| {
+            let rest = &t[i + 1..];
+            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == ' ' || c == '+')).unwrap_or(rest.len());
+            end > 0 && rest[..end].trim_start().starts_with(|c: char| c.is_ascii_digit()) && rest[end..].starts_with(':')
+        })
+    }
+
+    #[test]
+    fn audit_tier2_forms_are_generated() {
+        // part of the audit's next tier (issue #1, action 2)
+        let all: String = (1..=200u64).map(|s| gen(s, 50).to_uppercase()).collect();
+        for (id, pat) in [
+            ("C04", "EVALUATE TRUE"),
+            ("C04", "EVALUATE FALSE"),
+            ("T08", " REPLACING ALL \""),
+            ("T08", " REPLACING LEADING \""),
+            ("T08", " REPLACING FIRST \""),
+            ("T08", " REPLACING CHARACTERS BY \""),
+            ("T08", " INITIAL \""),
+            ("M12", "INITIALIZE WS-REC-"),
+            ("M12", "INITIALIZE WS-NUM-"),
+            ("M12", " REPLACING NUMERIC DATA BY "),
+            ("M12", " REPLACING ALPHANUMERIC DATA BY \""),
+            ("M18", "MOVE X\""),
+        ] {
+            assert!(all.contains(pat), "{} form never generated: {}", id, pat);
+        }
+        // M07 (source), M08 (target), M09 (arithmetic in the offset)
+        let moves: Vec<&str> = all.lines().map(str::trim).filter(|l| l.starts_with("MOVE ")).collect();
+        assert!(moves.iter().any(|l| has_ref_mod(l.split(" TO ").next().unwrap())), "M07 never generated");
+        assert!(moves.iter().any(|l| l.split(" TO ").nth(1).is_some_and(has_ref_mod)), "M08 never generated");
+        assert!(all.contains(" + 1:") || all.contains(" + 2:") || all.contains(" + 3:"), "M09 never generated");
+    }
+
+    #[test]
+    fn ref_mod_stays_inside_the_item() {
+        let mut g = Cobsmith::new(7, 40, true, true, true, true, true, true);
+        for n in 1..=30 {
+            let v = Var {
+                name: "X".to_string(),
+                kind: Kind::Alpha,
+                pic: format!("X({})", n),
+                int_digits: n,
+                frac_digits: 0,
+                signed: false,
+                usage: None,
+                zero: false,
+                ro: false,
+            };
+            for _ in 0..200 {
+                let span = g.ref_mod(&v);
+                let inner = &span[1..span.len() - 1];
+                let (off, len) = inner.split_once(':').unwrap();
+                let off: i32 = off.split('+').map(|p| p.trim().parse::<i32>().unwrap()).sum();
+                assert!((1..=n).contains(&off), "{} in X({})", span, n);
+                if !len.is_empty() {
+                    let len: i32 = len.parse().unwrap();
+                    assert!(len >= 1 && off + len - 1 <= n, "{} in X({})", span, n);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ref_mod_target_never_overlaps_its_source() {
+        for s in 1..=200u64 {
+            for l in gen(s, 50).to_uppercase().lines().map(str::trim).filter(|l| l.starts_with("MOVE ")) {
+                if let Some((src, dst)) = l.trim_end_matches('.').trim_start_matches("MOVE ").split_once(" TO ") {
+                    if has_ref_mod(src) || has_ref_mod(dst) {
+                        let base = |x: &str| x.split('(').next().unwrap().trim().to_string();
+                        assert_ne!(base(src), base(dst), "seed {}: {}", s, l);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tier2_forms_stay_out_when_omitted() {
+        let tier2 = [
+            Feature::EvaluateTrue,
+            Feature::InspectReplacing,
+            Feature::RefMod,
+            Feature::Initialize,
+            Feature::HexLiterals,
+        ];
+        for p in Profile::NAMES {
+            let prof = Profile::compat(p).unwrap();
+            for f in tier2 {
+                assert!(prof.omit.contains(&f), "--compat {} keeps {:?}", p, f);
+            }
+        }
+        for s in 1..=150u64 {
+            let mut g = Cobsmith::new(s, 50, true, true, true, true, true, true);
+            for f in tier2 {
+                g = g.without(f);
+            }
+            let t = g.generate("COBRAND-X", "").to_uppercase();
+            for bad in ["EVALUATE TRUE", "EVALUATE FALSE", " REPLACING ", "INITIALIZE", " X\""] {
+                assert!(!t.contains(bad), "seed {} emitted {} with it omitted", s, bad);
+            }
+            assert!(!has_ref_mod(&t), "seed {} emitted a reference modification", s);
+            assert!(check_program(&t).is_none(), "seed {}", s);
+        }
+        // hex literals are COBOL 2002: never under -std=cobol85
+        for s in 1..=100u64 {
+            assert!(!gen_std(s, 50, Dialect::Cobol85).to_uppercase().contains(" X\""), "seed {}", s);
+        }
+    }
+
     fn profile_text(p: &Profile, s: u64) -> String {
         let mut p = p.clone();
         p.omit.push(Feature::ImplDefined);
@@ -2626,12 +2894,19 @@ mod tests {
 
     #[test]
     fn initial_programs_only_with_known_bugs() {
+        // the PROGRAM-ID line only: INITIALIZE and INSPECT ... AFTER INITIAL
+        // also contain the word
+        let initial = |t: &str| {
+            t.to_uppercase()
+                .lines()
+                .any(|l| l.trim_start().starts_with("PROGRAM-ID.") && l.contains(" INITIAL"))
+        };
         for s in 1..=200u64 {
-            assert!(!gen(s, 50).to_uppercase().contains("INITIAL"), "seed {} emitted INITIAL", s);
+            assert!(!initial(&gen(s, 50)), "seed {} emitted INITIAL", s);
         }
         let any = (1..=200u64).any(|s| {
             let mut g = Cobsmith::new(s, 50, true, true, true, true, true, true).with_known_bugs(true);
-            g.generate("COBRAND-X", "").contains(" INITIAL")
+            initial(&g.generate("COBRAND-X", ""))
         });
         assert!(any, "--known-bugs never produced an INITIAL program");
     }

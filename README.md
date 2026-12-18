@@ -186,7 +186,10 @@ the caller's variables it receives, and never a loop counter or subscript.
 
 The 2026-12-11 COBOL feature audit's list of forms that every studied corpus uses
 ([issue #1](https://github.com/iladin/crustsmith/issues/1)) is checked by the
-`audit_tier1_forms_are_generated` unit test.
+`audit_tier1_forms_are_generated` unit test. The next tier's forms that crustsmith writes so
+far (`EVALUATE TRUE`/`FALSE`, `INSPECT ... REPLACING`, `INITIALIZE`, reference modification,
+hexadecimal literals) are checked by `audit_tier2_forms_are_generated`. Both compat profiles
+leave those five out until each tool has been checked against them.
 
 `--std <dialect>` (on both `crustsmith` and `crustsmith-fuzz`) restricts the generator to that
 dialect and forwards `-std=<dialect>` to `cobc`, so programs can be verified against `cobol85`,
@@ -252,7 +255,7 @@ Verified with GnuCOBOL 3.1.2 on Rust `stable-x86_64-pc-windows-gnu`:
 | …under `cobol85` | `crustsmith-fuzz 150 1000 --std cobol85` | **150/150** |
 | …under `cobol2002` | `crustsmith-fuzz 150 1000 --std cobol2002` | **150/150** |
 | …under `cobol2014` | `crustsmith-fuzz 150 1000 --std cobol2014` | **150/150** |
-| Unit tests (determinism, validity, line length, dialects, audit forms, profiles, checker, reducer) | `cargo test --lib` | **22/22** |
+| Unit tests (determinism, validity, line length, dialects, audit forms, profiles, checker, reducer) | `cargo test --lib` | **26/26** |
 | CI on every push | `.github/workflows/ci.yml` | build + tests + 1000-seed check + GnuCOBOL fuzz (default, cobol85, cobol2002) |
 
 The end-to-end rows were rerun on Linux (GnuCOBOL 3.1.2) for the audit forms.
@@ -391,8 +394,10 @@ hand-rolled tokenizers; there is no regex dependency in the library.
 - [x] `CALL` with `LINKAGE`/`USING` (multi-program output), `GOBACK`/`EXIT PROGRAM`, `SECTION`s,
       `GO TO`, `PERFORM THRU`, binary usages, group `OCCURS`/`REDEFINES`/`MOVE`, `SPECIAL-NAMES`,
       lower-case source (the audit's tier 1, issue #1)
-- [ ] The audit's next tier: `INITIALIZE`, numeric-edited PICs, `EVALUATE TRUE`, `EXTERNAL`,
-      `POINTER`, reference modification, `INDEXED BY`/`OCCURS DEPENDING ON`, `BY VALUE`, …
+- [ ] The audit's next tier. Done: `EVALUATE TRUE`/`FALSE`, `INSPECT ... REPLACING`, `INITIALIZE`,
+      reference modification, hexadecimal literals. To do: numeric-edited PICs, `EXTERNAL`,
+      `POINTER`, `INDEXED BY`/`OCCURS DEPENDING ON`, `BY VALUE`, `EXIT PARAGRAPH`/`PERFORM`,
+      `NEXT SENTENCE`, …
 - [ ] Realism profiles (`--profile`) from the audit's per-corpus distributions
 - [ ] `CANCEL`, nested (contained) programs and `IS COMMON`
 - [ ] `MERGE`, `RENAMES` (level 66), `STRING`/`UNSTRING` `WITH POINTER`
