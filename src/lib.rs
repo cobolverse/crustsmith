@@ -247,6 +247,11 @@ pub enum Feature {
     /// Reference modification `X(off:len)` on a MOVE's source or target,
     /// sometimes with arithmetic in the offset (M07, M08, M09)
     RefMod,
+    /// A MOVE source reference-modified with no length (`A(off:)`). gcobol
+    /// 15.2 moves LENGTH OF A characters from the offset when the target is
+    /// as long as A, so the target gets bytes from past the end of A.
+    /// Without it, a source's reference modification always has a length.
+    RefModTail,
     /// INITIALIZE, with or without REPLACING ... DATA BY (M12)
     Initialize,
     /// Hexadecimal literals `X"41"` (M18; COBOL 2002 and later)
@@ -1385,7 +1390,7 @@ impl Cobsmith {
                 // M07: a substring of the source (never of the target's own
                 // storage, where the overlap would be undefined)
                 if i != di && self.allows(Feature::RefMod) && self.rng.random_bool(0.3) {
-                    let span = self.ref_mod(&sv);
+                    let span = self.ref_mod(&sv, true);
                     format!("{}{}", sv.name, span)
                 } else {
                     sv.name
@@ -1394,7 +1399,7 @@ impl Cobsmith {
             let mut dest = dv.name.clone();
             // M08: into a substring of the target
             if self.allows(Feature::RefMod) && !s.starts_with(&dest) && self.rng.random_bool(0.12) {
-                let span = self.ref_mod(&dv);
+                let span = self.ref_mod(&dv, false);
                 dest.push_str(&span);
             }
             self.emit(&format!("MOVE {} TO {}", s, dest), None);
@@ -1405,8 +1410,9 @@ impl Cobsmith {
     /// `(off:len)` inside an alphanumeric item of `v.int_digits` characters,
     /// with literal bounds that always fit. The offset is sometimes written
     /// as a sum (M09: arithmetic in the span), and the length is sometimes
-    /// left out (to the end of the item).
-    fn ref_mod(&mut self, v: &Var) -> String {
+    /// left out (to the end of the item), on a source only while RefModTail
+    /// is allowed.
+    fn ref_mod(&mut self, v: &Var, source: bool) -> String {
         let n = v.int_digits.max(1);
         let off = self.rng.random_range(1..=n);
         let off_text = if off >= 2 && self.rng.random_bool(0.3) {
@@ -1415,7 +1421,7 @@ impl Cobsmith {
         } else {
             off.to_string()
         };
-        if self.rng.random_bool(0.2) {
+        if self.rng.random_bool(0.2) && (!source || self.allows(Feature::RefModTail)) {
             format!("({}:)", off_text)
         } else {
             let len = self.rng.random_range(1..=n - off + 1);
@@ -2737,7 +2743,7 @@ mod tests {
                 ro: false,
             };
             for _ in 0..200 {
-                let span = g.ref_mod(&v);
+                let span = g.ref_mod(&v, true);
                 let inner = &span[1..span.len() - 1];
                 let (off, len) = inner.split_once(':').unwrap();
                 let off: i32 = off.split('+').map(|p| p.trim().parse::<i32>().unwrap()).sum();
@@ -2821,13 +2827,20 @@ mod tests {
     #[test]
     fn gcobol_gates_keep_programs_valid() {
         let p = Profile {
-            omit: vec![Feature::SizeErrorOrder, Feature::ProductSubtraction, Feature::Remainder],
+            omit: vec![Feature::SizeErrorOrder, Feature::ProductSubtraction, Feature::Remainder, Feature::RefModTail],
             ..Profile::default()
         };
         let mut primed = 0;
+        let mut spans = 0;
         for s in 1..=150u64 {
             let t = profile_text(&p, s);
             assert!(!t.contains("REMAINDER"), "seed {}", s);
+            for l in t.lines().map(str::trim).filter(|l| l.starts_with("MOVE ")) {
+                if let Some((src, _)) = l.trim_start_matches("MOVE ").split_once(" TO ") {
+                    assert!(!src.ends_with(":)"), "seed {}: {}", s, l);
+                    spans += has_ref_mod(src) as usize;
+                }
+            }
             for l in t.lines().filter(|l| l.trim_start().starts_with("COMPUTE ")) {
                 assert!(!Cobsmith::product_subtraction(l.trim()), "seed {}: {}", s, l);
             }
@@ -2848,6 +2861,8 @@ mod tests {
             assert!(check_program(&t).is_none(), "seed {}: {:?}", s, check_program(&t));
         }
         assert!(primed > 0);
+        // sources keep their (off:len) reference modifications
+        assert!(spans > 0);
     }
 
     #[test]

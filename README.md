@@ -215,6 +215,7 @@ leaves those forms out of each compiler's profile unless it gets `--known-bugs`:
 | gcobol 15.2 | SIGSEGV in the caller's `COMPUTE ... ON SIZE ERROR` after the called program took `ON SIZE ERROR` | [`gcobol-size-error-after-call.cbl`](tools/repro/gcobol-size-error-after-call.cbl) |
 | gcobol 15.2 | wrong result: subtracting a product with a compound factor (`B - X * Y * Z`, `(A + B) * C - D`) gives 0 or 1 and misses the size error | [`gcobol-product-subtraction.cbl`](tools/repro/gcobol-product-subtraction.cbl) |
 | gcobol 15.2 | `DIVIDE ... REMAINDER` with a negative dividend takes `ON SIZE ERROR` and stores remainder 0 | [`gcobol-remainder-negative.cbl`](tools/repro/gcobol-remainder-negative.cbl) |
+| gcobol 15.2 | wrong result: `MOVE A(off:) TO B`, with `B` as long as `A`, moves `LENGTH OF A` characters from the offset, so `B` ends with bytes from past the end of `A` | [`gcobol-refmod-tail.cbl`](tools/repro/gcobol-refmod-tail.cbl) |
 | gcobol 15.2 | SIGSEGV in `DIVIDE ... REMAINDER` into a `LINKAGE SECTION` item | [`gcobol-remainder-linkage.cbl`](tools/repro/gcobol-remainder-linkage.cbl) |
 | gcobol 15.2 | rejects the class condition `x IS NOT class-name` (`x NOT class-name` compiles) | [`gcobol-is-not-class.cbl`](tools/repro/gcobol-is-not-class.cbl) |
 | cobol2rust v0.3.0 | `STRING` space-fills the rest of the receiver (it must leave it alone). Not gated | [`cobol2rust-string-pads.cbl`](tools/repro/cobol2rust-string-pads.cbl) |
