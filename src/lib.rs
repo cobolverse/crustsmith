@@ -437,6 +437,12 @@ impl Cobsmith {
     /// Fixed-format COBOL: keep lines <= `limit` columns by wrapping at
     /// whitespace outside string literals. A continuation line may start
     /// anywhere in area B (col >= 12), so ind+8 is legal.
+    ///
+    /// A continuation line never starts with `*`: ferrobol (and some other
+    /// tools) read a line whose first non-blank character is `*` as a
+    /// comment, which silently drops the rest of an expression. When the
+    /// break would land just before a `*` operator, the operand in front of
+    /// it moves down too (`A + 1` / `* A` becomes `A +` / `1 * A`).
     pub fn fit(line: &str, limit: usize) -> Vec<String> {
         if line.len() <= limit {
             return vec![line.to_string()];
@@ -453,10 +459,27 @@ impl Cobsmith {
         let parts = tokenize(stripped, true);
         let mut out: Vec<String> = Vec::new();
         let mut cur = " ".repeat(ind);
+        // where the last word on `cur` starts (a string literal is one word)
+        let mut last_word: Option<usize> = None;
         for p in parts {
             if cur.len() + p.len() > limit && !cur.trim().is_empty() && !p.trim().is_empty() {
-                out.push(cur.trim_end().to_string());
-                cur = cont.clone();
+                let keep = last_word.filter(|&i| p.starts_with('*') && !cur[..i].trim().is_empty());
+                match keep {
+                    Some(i) => {
+                        // take the last word down with the operator
+                        let last = cur[i..].to_string();
+                        out.push(cur[..i].trim_end().to_string());
+                        cur = format!("{}{}", cont, last);
+                    }
+                    None => {
+                        out.push(cur.trim_end().to_string());
+                        cur = cont.clone();
+                    }
+                }
+                last_word = None;
+            }
+            if !p.trim().is_empty() {
+                last_word = Some(cur.len());
             }
             cur.push_str(&p);
         }
@@ -2432,6 +2455,45 @@ mod tests {
         for s in 1..=50u64 {
             for line in gen(s, 40).lines() {
                 assert!(line.chars().count() <= 72, "long line: {}", line);
+            }
+        }
+    }
+
+    /// A line whose first non-blank character is `*` (other than a `*>`
+    /// comment) is a comment to ferrobol, so wrapping must never make one.
+    fn starts_with_star(line: &str) -> bool {
+        let t = line.trim_start();
+        t.starts_with('*') && !t.starts_with("*>")
+    }
+
+    #[test]
+    fn fit_never_starts_a_line_with_star() {
+        let line = format!("{}COMPUTE WS-RESULT-ABC12 = WS-NUM-DEF34 + WS-NUM-GHI56 * WS-NUM-JKL78", " ".repeat(12));
+        let out = Cobsmith::fit(&line, 66);
+        assert!(out.len() > 1, "{:?}", out);
+        for l in &out {
+            assert!(l.chars().count() <= 66, "long line: {}", l);
+            assert!(!starts_with_star(l), "line starts with *: {:?}", out);
+        }
+        // the operand before the operator moved down with it
+        assert!(out[1].trim_start().starts_with("WS-NUM-GHI56 * "), "{:?}", out);
+        assert_eq!(out.join(" ").split_whitespace().collect::<Vec<_>>(), line.split_whitespace().collect::<Vec<_>>());
+        // a string literal in front of the operator moves down whole
+        let lit = format!("{}DISPLAY \"A B C D E F G H\" * X", " ".repeat(12));
+        let out = Cobsmith::fit(&lit, 38);
+        assert!(out.iter().all(|l| !starts_with_star(l)), "{:?}", out);
+        assert!(out.iter().any(|l| l.contains("\"A B C D E F G H\"")), "{:?}", out);
+    }
+
+    #[test]
+    fn no_continuation_line_starts_with_star() {
+        // crustsmith issue #7: 15 of 300 ferrobol-profile programs had one
+        let ferrobol = Profile::compat("ferrobol").unwrap();
+        for s in 1..=300u64 {
+            for (name, text) in [("default", gen(s, 40)), ("ferrobol", ferrobol.generator(s, 40, true).generate("COBRAND-X", ""))] {
+                for line in text.lines() {
+                    assert!(!starts_with_star(line), "{} seed {}: {:?}", name, s, line);
+                }
             }
         }
     }
