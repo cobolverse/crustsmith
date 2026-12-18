@@ -310,8 +310,9 @@ compiler (gcobol 16, cobol2rust, ferrobol, ourobol, each at its current `main`) 
 `tools/cross-tool.sh`: crustsmith-diff over 200 seeds, then
 [cobreduce](https://github.com/iladin/cobreduce) on the first program of each failure kind, with
 `crustsmith-diff --judge ... --same-sig` as its test. The tallies and the reduced programs go to the
-job summary, and everything to the `cross-<compiler>` artifact. A job that finds a bug shows red
-and the workflow stays green, since each run is a report on where each compiler stands.
+job summary, and everything to the `cross-<compiler>` artifact. A compiler that disagrees with
+GnuCOBOL gets a warning annotation rather than a red job, since each run reports where each compiler
+stands; a job goes red only when a tool fails to build or the harness breaks.
 `workflow_dispatch` takes a seed count and a first seed. Locally:
 
 ```console

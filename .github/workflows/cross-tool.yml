@@ -6,9 +6,11 @@ name: Cross-tool
 # shrunk with cobreduce, and the reduced programs land in the job summary
 # and the artifacts.
 #
-# A compiler job that finds a bug shows red, but the workflow stays green:
-# the subset compilers are still growing, and this run is a report on where
-# each one stands. Locally: tools/cross-tool.sh COMPILER N START OUT.
+# A compiler that disagrees with GnuCOBOL gets a warning annotation and a
+# job summary, not a red job: the subset compilers are still growing, and
+# this run reports where each one stands. A job goes red only when a tool
+# fails to build or the harness itself breaks.
+# Locally: tools/cross-tool.sh COMPILER N START OUT.
 
 on:
   push:
@@ -35,7 +37,6 @@ jobs:
     name: ${{ matrix.compiler }} vs GnuCOBOL 3.2
     runs-on: ubuntu-latest
     container: ubuntu:26.04
-    continue-on-error: true
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -78,12 +79,23 @@ jobs:
               echo "OUROBOL=$RUNNER_TEMP/ourobol" >> "$GITHUB_ENV" ;;
           esac
           for r in cobreduce ${{ matrix.compiler }}; do
-            [ -d "$RUNNER_TEMP/$r" ] && echo "$r $(git -C "$RUNNER_TEMP/$r" rev-parse --short HEAD)"
+            if [ -d "$RUNNER_TEMP/$r" ]; then
+              echo "$r $(git -C "$RUNNER_TEMP/$r" rev-parse --short HEAD)"
+            fi
           done
       - name: Compare ${{ env.SEEDS }} seeds, reduce what differs
         env:
           REDUCE_SECS: "600"
-        run: tools/cross-tool.sh "${{ matrix.compiler }}" "$SEEDS" "$START" "cross-${{ matrix.compiler }}"
+        run: |
+          # exit 1 means the compiler disagreed with GnuCOBOL: report it, don't fail
+          rc=0
+          tools/cross-tool.sh "${{ matrix.compiler }}" "$SEEDS" "$START" "cross-${{ matrix.compiler }}" || rc=$?
+          if [ $rc -eq 1 ]; then
+            tally=$(grep -E "^  ${{ matrix.compiler }} " "cross-${{ matrix.compiler }}/diff.log" | sed 's/^ *//')
+            echo "::warning title=${{ matrix.compiler }} differs from GnuCOBOL 3.2::$tally (reduced programs in the job summary)"
+          elif [ $rc -ne 0 ]; then
+            exit $rc
+          fi
       - name: Summary
         if: always()
         run: cat "cross-${{ matrix.compiler }}/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
