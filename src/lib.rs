@@ -240,6 +240,18 @@ pub enum Feature {
     NegativeLiterals,
     /// SET condition-name TO TRUE
     SetToTrue,
+    /// Numeric items with decimal places (`9(5)V99`)
+    Decimals,
+    /// USAGE PACKED-DECIMAL
+    PackedDecimal,
+    /// Level-88 value ranges (`VALUE 1 THRU 5`); without them a condition
+    /// name gets a single value
+    ConditionRanges,
+    /// STRING, UNSTRING and INSPECT statements
+    StringOps,
+    /// Division inside a COMPUTE expression; without it `/` becomes `*`
+    /// (the DIVIDE statement is still written)
+    Quotients,
 }
 
 /// Valid COBOL that a released compiler gets wrong. Off by default so a fuzz
@@ -305,11 +317,27 @@ impl Profile {
                 ],
                 ..Profile::default()
             }),
+            "ourobol" => Some(Profile {
+                files: false,
+                sort: false,
+                omit: vec![
+                    Feature::Binary,
+                    Feature::Calls,
+                    Feature::ClassNames,
+                    Feature::Decimals,
+                    Feature::PackedDecimal,
+                    Feature::ConditionRanges,
+                    Feature::SizeError,
+                    Feature::StringOps,
+                    Feature::Quotients,
+                ],
+                ..Profile::default()
+            }),
             _ => None,
         }
     }
 
-    pub const NAMES: &'static [&'static str] = &["cobol2rust", "ferrobol"];
+    pub const NAMES: &'static [&'static str] = &["cobol2rust", "ferrobol", "ourobol"];
 
     /// A generator for `seed` restricted to this profile.
     pub fn generator(&self, seed: u64, statements: i32, coverage: bool) -> Cobsmith {
@@ -561,7 +589,7 @@ impl Cobsmith {
         };
         let mut pic = pic;
         let mut frac = 0;
-        if self.rng.random_bool(0.3) {
+        if self.rng.random_bool(0.3) && self.allows(Feature::Decimals) {
             frac = self.rng.random_range(1..4);
             pic.push('V');
             for _ in 0..frac {
@@ -569,7 +597,7 @@ impl Cobsmith {
             }
         }
         let shorthand = self.allows(Feature::PicShorthand);
-        let usage = if self.rng.random_bool(0.12) {
+        let usage = if self.rng.random_bool(0.12) && self.allows(Feature::PackedDecimal) {
             // PACKED-DECIMAL is the standard USAGE; the COMP-3 abbreviation
             // is a GnuCOBOL/IBM extension that strict dialects (cobol85/2002/
             // 2014) reject as "reserved in another dialect".
@@ -960,7 +988,7 @@ impl Cobsmith {
                 continue;
             }
             let cap = 10i64.pow(v.int_digits.max(1) as u32);
-            let spec = if self.rng.random_bool(0.3) {
+            let spec = if self.rng.random_bool(0.3) || !self.allows(Feature::ConditionRanges) {
                 let v0 = self.rng.random_range(0..cap.min(100));
                 format!("VALUE {}", v0)
             } else {
@@ -1111,7 +1139,10 @@ impl Cobsmith {
         if depth >= 2 || self.rng.random::<f64>() < 0.25 {
             return self.num_operand();
         }
-        let op = ["+", "-", "*", "/"][self.rng.random_range(0..4)];
+        let mut op = ["+", "-", "*", "/"][self.rng.random_range(0..4)];
+        if op == "/" && !self.allows(Feature::Quotients) {
+            op = "*";
+        }
         let a = self.expr(depth + 1);
         let mut b = self.expr(depth + 1);
         if op == "/" {
@@ -1233,10 +1264,11 @@ impl Cobsmith {
         push("loop_until", BASE_WEIGHTS[5], true, &mut kinds);
         push("loop_varying", BASE_WEIGHTS[6], self.tables, &mut kinds);
         push("evaluate", BASE_WEIGHTS[7], true, &mut kinds);
-        push("inspect", BASE_WEIGHTS[8], !self.alpha.is_empty(), &mut kinds);
-        push("string", BASE_WEIGHTS[9], self.alpha.len() >= 2, &mut kinds);
+        let string_ops = self.allows(Feature::StringOps);
+        push("inspect", BASE_WEIGHTS[8], string_ops && !self.alpha.is_empty(), &mut kinds);
+        push("string", BASE_WEIGHTS[9], string_ops && self.alpha.len() >= 2, &mut kinds);
         push("perform_para", BASE_WEIGHTS[10], !self.paras.is_empty(), &mut kinds);
-        push("unstring", BASE_WEIGHTS[11], self.alpha.len() >= 2, &mut kinds);
+        push("unstring", BASE_WEIGHTS[11], string_ops && self.alpha.len() >= 2, &mut kinds);
         push("set_cond", BASE_WEIGHTS[12], !self.conds.is_empty(), &mut kinds);
         push("file_io", BASE_WEIGHTS[13], self.files, &mut kinds);
         push("sort", BASE_WEIGHTS[14], self.files, &mut kinds);
@@ -2523,6 +2555,31 @@ mod tests {
         let mut p = p.clone();
         p.omit.push(Feature::ImplDefined);
         p.generator(s, 50, true).generate("COBRAND-X", "").to_uppercase()
+    }
+
+    #[test]
+    fn ourobol_profile_stays_in_its_subset() {
+        let p = Profile::compat("ourobol").unwrap();
+        for s in 1..=150u64 {
+            let t = profile_text(&p, s).to_ascii_uppercase();
+            for bad in [
+                "PACKED-DECIMAL", "BINARY", "COMP-5", "SELECT ", " SD ", "CALL ", " CLASS ", "ON SIZE",
+                "STRING ", "INSPECT ", " THRU ", " THROUGH ",
+            ] {
+                // PERFORM ... THRU is fine; only a level-88 VALUE range is not
+                let hit = t.lines().any(|l| l.contains(bad) && !(bad.contains("THR") && l.contains("PERFORM")));
+                assert!(!hit, "seed {} emitted {:?}", s, bad);
+            }
+            for l in t.lines() {
+                if let Some(pic) = l.split(" PIC ").nth(1).and_then(|r| r.split_whitespace().next()) {
+                    assert!(!pic.contains('V'), "seed {} decimal picture: {}", s, l);
+                }
+            }
+            for l in t.lines().filter(|l| l.contains("COMPUTE") || l.trim_start().starts_with(['(', '+', '-', '*'])) {
+                assert!(!l.contains(" / "), "seed {} quotient: {}", s, l);
+            }
+            assert!(check_program(&t).is_none(), "seed {}: {:?}", s, check_program(&t));
+        }
     }
 
     #[test]

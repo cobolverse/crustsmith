@@ -1,0 +1,96 @@
+name: Cross-tool
+
+# crustsmith programs through every COBOL compiler in the family, against
+# GnuCOBOL 3.2 as the reference: gcobol 16, cobol2rust, ferrobol and ourobol
+# (all at their current main). The first program of each failure kind is
+# shrunk with cobreduce, and the reduced programs land in the job summary
+# and the artifacts.
+#
+# A compiler job that finds a bug shows red, but the workflow stays green:
+# the subset compilers are still growing, and this run is a report on where
+# each one stands. Locally: tools/cross-tool.sh COMPILER N START OUT.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Number of seeds per compiler
+        default: "200"
+      start:
+        description: First seed
+        default: "1"
+
+env:
+  CARGO_TERM_COLOR: always
+  SEEDS: ${{ inputs.seeds || '200' }}
+  START: ${{ inputs.start || '1' }}
+
+jobs:
+  compare:
+    name: ${{ matrix.compiler }} vs GnuCOBOL 3.2
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    continue-on-error: true
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcobol, cobol2rust, ferrobol, ourobol]
+    steps:
+      - name: Install GnuCOBOL 3.2, gcobol 16, cc, Python
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            gnucobol3 gcobol-16 gcc make libc6-dev python3 git curl ca-certificates
+          cobc --version | head -1
+          gcobol-16 --version | head -1
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build crustsmith
+        run: cargo build --release --locked
+      - name: Fetch cobreduce
+        run: |
+          git clone --depth 1 https://github.com/iladin/cobreduce "$RUNNER_TEMP/cobreduce"
+          echo "COBREDUCE=$RUNNER_TEMP/cobreduce/cobreduce.py" >> "$GITHUB_ENV"
+      - name: Fetch and build ${{ matrix.compiler }} (main)
+        run: |
+          set -e
+          case "${{ matrix.compiler }}" in
+            gcobol)
+              echo "GCOBOL=gcobol-16" >> "$GITHUB_ENV" ;;
+            cobol2rust)
+              git clone --depth 1 https://github.com/iladin/cobol2rust "$RUNNER_TEMP/cobol2rust"
+              echo "COBOL2RUST=$RUNNER_TEMP/cobol2rust/cobol2rust.py" >> "$GITHUB_ENV" ;;
+            ferrobol)
+              git clone --depth 1 https://github.com/iladin/ferrobol "$RUNNER_TEMP/ferrobol"
+              # ferrobol's rust-toolchain.toml pins a Windows toolchain
+              (cd "$RUNNER_TEMP/ferrobol" && RUSTUP_TOOLCHAIN=stable cargo build --release)
+              echo "FERROBOL=$RUNNER_TEMP/ferrobol/target/release/ferrobol" >> "$GITHUB_ENV" ;;
+            ourobol)
+              git clone --depth 1 https://github.com/iladin/ourobol "$RUNNER_TEMP/ourobol"
+              # bootstraps with gcobol 16 and checks the self-hosting fixpoint
+              make -C "$RUNNER_TEMP/ourobol" GCOBOL=gcobol-16
+              echo "OUROBOL=$RUNNER_TEMP/ourobol" >> "$GITHUB_ENV" ;;
+          esac
+          for r in cobreduce ${{ matrix.compiler }}; do
+            [ -d "$RUNNER_TEMP/$r" ] && echo "$r $(git -C "$RUNNER_TEMP/$r" rev-parse --short HEAD)"
+          done
+      - name: Compare ${{ env.SEEDS }} seeds, reduce what differs
+        env:
+          REDUCE_SECS: "600"
+        run: tools/cross-tool.sh "${{ matrix.compiler }}" "$SEEDS" "$START" "cross-${{ matrix.compiler }}"
+      - name: Summary
+        if: always()
+        run: cat "cross-${{ matrix.compiler }}/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Keep the programs and reductions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-${{ matrix.compiler }}
+          path: cross-${{ matrix.compiler }}/
+          if-no-files-found: ignore
