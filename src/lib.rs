@@ -253,6 +253,16 @@ pub enum Feature {
     HexLiterals,
 }
 
+/// The next-tier audit forms crustsmith writes so far (issue #1, action 2).
+/// `--no-tier2` (and both compat profiles) leave all of them out.
+pub const TIER2: [Feature; 5] = [
+    Feature::EvaluateTrue,
+    Feature::InspectReplacing,
+    Feature::RefMod,
+    Feature::Initialize,
+    Feature::HexLiterals,
+];
+
 /// Valid COBOL that a released compiler gets wrong. Off by default so a fuzz
 /// run stays green on stock toolchains; `--known-bugs` turns them back on.
 ///
@@ -293,8 +303,8 @@ impl Profile {
                     Feature::Calls,
                     Feature::ClassNames,
                     Feature::SizeError,
-                    // the audit's next tier (issue #1, action 2), not yet
-                    // checked against cobol2rust
+                    // cobol2rust v0.3.0 rejects reference modification; the
+                    // other next-tier forms are not checked against it yet
                     Feature::EvaluateTrue,
                     Feature::InspectReplacing,
                     Feature::RefMod,
@@ -2756,13 +2766,7 @@ mod tests {
 
     #[test]
     fn tier2_forms_stay_out_when_omitted() {
-        let tier2 = [
-            Feature::EvaluateTrue,
-            Feature::InspectReplacing,
-            Feature::RefMod,
-            Feature::Initialize,
-            Feature::HexLiterals,
-        ];
+        let tier2 = TIER2;
         for p in Profile::NAMES {
             let prof = Profile::compat(p).unwrap();
             for f in tier2 {

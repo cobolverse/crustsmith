@@ -188,8 +188,9 @@ The 2026-12-11 COBOL feature audit's list of forms that every studied corpus use
 ([issue #1](https://github.com/iladin/crustsmith/issues/1)) is checked by the
 `audit_tier1_forms_are_generated` unit test. The next tier's forms that crustsmith writes so
 far (`EVALUATE TRUE`/`FALSE`, `INSPECT ... REPLACING`, `INITIALIZE`, reference modification,
-hexadecimal literals) are checked by `audit_tier2_forms_are_generated`. Both compat profiles
-leave those five out until each tool has been checked against them.
+hexadecimal literals) are checked by `audit_tier2_forms_are_generated`. `--no-tier2` turns
+them off, and both compat profiles leave them out: cobol2rust v0.3.0 rejects reference
+modification, and the rest are not checked against either tool yet.
 
 `--std <dialect>` (on both `crustsmith` and `crustsmith-fuzz`) restricts the generator to that
 dialect and forwards `-std=<dialect>` to `cobc`, so programs can be verified against `cobol85`,
@@ -338,7 +339,7 @@ generated programs -- generate a compat profile instead:
 
 | Profile | Suppresses | Why |
 |---|---|---|
-| `--compat cobol2rust` | `REDEFINES` overlays, level-88 condition names, `SD` records / `SORT ... USING/GIVING`, binary usages (`BINARY`, `COMP-5`, `BINARY-LONG`, ...), `OCCURS` on a group, `CALL` and called programs, `SPECIAL-NAMES` class conditions | cobol2rust v1 does not model redefines storage or sort files (documented v1 limitations in its ROADMAP), and its v0.2.1 release predates level-88 support. Its v0.3.0 stores numbers as DISPLAY or COMP-3 only and rejects the other four forms |
+| `--compat cobol2rust` | `REDEFINES` overlays, level-88 condition names, `SD` records / `SORT ... USING/GIVING`, binary usages (`BINARY`, `COMP-5`, `BINARY-LONG`, ...), `OCCURS` on a group, `CALL` and called programs, `SPECIAL-NAMES` class conditions, the next-tier forms (`--no-tier2`) | cobol2rust v1 does not model redefines storage or sort files (documented v1 limitations in its ROADMAP), and its v0.2.1 release predates level-88 support. Its v0.3.0 stores numbers as DISPLAY or COMP-3 only and rejects the other four forms |
 
 Verified 2026-12-12: 100 compat programs (seeds 2200-2299, 40 statements)
 transpile clean under cobol2rust v0.2.1 and its current main; 25 of them also
@@ -348,10 +349,10 @@ v0.3.0 after the audit forms landed: seeds 2200-2299 and 1-300 transpile clean
 the default grammar, so every guarantee above still holds -- the GnuCOBOL
 fuzzing results are unaffected.
 
-| `--compat ferrobol` | `SECTION`s, `PERFORM VARYING` and tables, `PERFORM THRU` and `GO TO`, files and `SORT`, `CALL`, binary usages, class names, `ON SIZE ERROR`, `REMAINDER`, `END-STRING`/`END-UNSTRING`, `VALUE ALL`/`QUOTE`, negative literals, `SET ... TO TRUE`; writes `S9(n)` rather than `S999` and `USAGE PACKED-DECIMAL` rather than a bare `PACKED-DECIMAL` | what ferrobol's parser accepts at 03a98c3 (2026-12-15): 100/100 programs compile |
+| `--compat ferrobol` | `SECTION`s, `PERFORM VARYING` and tables, `PERFORM THRU` and `GO TO`, files and `SORT`, `CALL`, binary usages, class names, `ON SIZE ERROR`, `REMAINDER`, `END-STRING`/`END-UNSTRING`, `VALUE ALL`/`QUOTE`, negative literals, `SET ... TO TRUE`, the next-tier forms (`--no-tier2`); writes `S9(n)` rather than `S999` and `USAGE PACKED-DECIMAL` rather than a bare `PACKED-DECIMAL` | what ferrobol's parser accepts at 03a98c3 (2026-12-15): 100/100 programs compile |
 
 The individual switches (`--no-redefines`, `--no-conditions`, `--no-sort`,
-`--no-binary`, `--no-group-occurs`, `--no-calls`, `--no-class-names`)
+`--no-binary`, `--no-group-occurs`, `--no-calls`, `--no-class-names`, `--no-tier2`)
 exist for other targets with their own subsets.
 
 ## Development
