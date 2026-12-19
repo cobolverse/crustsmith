@@ -1,4 +1,4 @@
-      *> gcobol 15.2: MOVE A(off:) TO B, where B is as long as A, moves
+      *> gcobol 15.2 and 16: MOVE A(off:) TO B, with B as long as A, moves
       *> LENGTH OF A characters starting at the offset, so B ends with
       *> bytes from past the end of A, and B then DISPLAYs with the wrong
       *> length. GnuCOBOL prints [JKLMNO              ] twice; gcobol

@@ -215,7 +215,7 @@ leaves those forms out of each compiler's profile unless it gets `--known-bugs`:
 | gcobol 15.2 | SIGSEGV in the caller's `COMPUTE ... ON SIZE ERROR` after the called program took `ON SIZE ERROR` | [`gcobol-size-error-after-call.cbl`](tools/repro/gcobol-size-error-after-call.cbl) |
 | gcobol 15.2 | wrong result: subtracting a product with a compound factor (`B - X * Y * Z`, `(A + B) * C - D`) gives 0 or 1 and misses the size error | [`gcobol-product-subtraction.cbl`](tools/repro/gcobol-product-subtraction.cbl) |
 | gcobol 15.2 | `DIVIDE ... REMAINDER` with a negative dividend takes `ON SIZE ERROR` and stores remainder 0 | [`gcobol-remainder-negative.cbl`](tools/repro/gcobol-remainder-negative.cbl) |
-| gcobol 15.2 | wrong result: `MOVE A(off:) TO B`, with `B` as long as `A`, moves `LENGTH OF A` characters from the offset, so `B` ends with bytes from past the end of `A` | [`gcobol-refmod-tail.cbl`](tools/repro/gcobol-refmod-tail.cbl) |
+| gcobol 15.2 and 16 | wrong result: `MOVE A(off:) TO B`, with `B` as long as `A`, moves `LENGTH OF A` characters from the offset, so `B` ends with bytes from past the end of `A` | [`gcobol-refmod-tail.cbl`](tools/repro/gcobol-refmod-tail.cbl) |
 | gcobol 15.2 | SIGSEGV in `DIVIDE ... REMAINDER` into a `LINKAGE SECTION` item | [`gcobol-remainder-linkage.cbl`](tools/repro/gcobol-remainder-linkage.cbl) |
 | gcobol 15.2 | rejects the class condition `x IS NOT class-name` (`x NOT class-name` compiles) | [`gcobol-is-not-class.cbl`](tools/repro/gcobol-is-not-class.cbl) |
 | cobol2rust v0.3.0 | `STRING` space-fills the rest of the receiver (it must leave it alone). Not gated | [`cobol2rust-string-pads.cbl`](tools/repro/cobol2rust-string-pads.cbl) |
@@ -265,7 +265,7 @@ The end-to-end rows were rerun on Linux (GnuCOBOL 3.1.2) for the audit forms.
 Tagged releases (`.github/workflows/release.yml`) ship linux/windows/macos binaries of
 `crustsmith` and `crustsmith-fuzz`.
 
-## Differential fuzzing: gcobol, cobol2rust, ferrobol
+## Differential fuzzing: gcobol, cobol2rust, ferrobol, ourobol
 
 `crustsmith-diff` runs the same generated program through GnuCOBOL (the reference) and through
 each compiler under test, and compares what they print:
@@ -288,7 +288,14 @@ DISPLAY "SIZE ERROR"` instead, where the compiler supports it). Outcomes are `sa
 supported yet" for the subset compilers, grouped by reason) and `skip` (GnuCOBOL failed). The first
 failure per compiler and outcome is shrunk statement by statement and kept under `--work` with both
 outputs. Tools are found with `--cobc`, `--gcobol`, `--cobol2rust`, `--python`, `--rustc` and
-`--ferrobol`, or the matching environment variables (`COBC`, `GCOBOL`, ...).
+`--ferrobol`, `--ourobol` (a checkout with `build/ouro` built by `make`) and `--cc`, or the
+matching environment variables (`COBC`, `GCOBOL`, `OUROBOL`, ...).
+
+`--judge prog.cbl --compiler C` runs one program instead. With `--save-sig FILE` it records the
+failure's signature (its outcome and the shape of its first differing line, digits as `9` and
+letters as `A`); with `--same-sig FILE` it exits 0 only while the program still fails that way,
+which makes it an interestingness test for [cobreduce](https://github.com/iladin/cobreduce).
+GnuCOBOL runs with `-debug` there, so a reduction can't drift into an out-of-range subscript.
 
 Reference: GnuCOBOL 3.2 (Ubuntu 26.04). CI runs the gcobol comparison on every push (it must stay
 green) and the cobol2rust and ferrobol ones against their current `main` for information.
@@ -298,6 +305,24 @@ green) and the cobol2rust and ferrobol ones against their current `main` for inf
 | gcobol 15.2 (Ubuntu 26.04 `apt install gcobol`) | everything except `CALL`, class names and the gated bugs above | **300/300 same** (before the gates: 66/100, with 25 SIGSEGVs) |
 | cobol2rust v0.3.0 | `--compat cobol2rust` without `ON SIZE ERROR` | **298/300 same**; the two DIFFs are its `f64` `COMPUTE` (seed 172) and `STRING` padding (seed 242) |
 | ferrobol main (03a98c3) | `--compat ferrobol` | every program compiles; **78/300 same**, and the DIFFs are mostly the four divergences in the bug table |
+| ourobol main | `--compat ourobol` | **186/200 same** (2026-12-18); 12 REJECTs are one ourobol bug (`VALUE "VALUE"` reads as a keyword), plus one `DIVIDE x BY n GIVING x REMAINDER r` DIFF and one 64-bit overflow |
+
+### Cross-tool CI
+
+`.github/workflows/cross-tool.yml` runs on every push, every pull request and nightly, in an
+Ubuntu 26.04 container with **GnuCOBOL 3.2** (the reference) and **gcobol 16**. One job per
+compiler (gcobol 16, cobol2rust, ferrobol, ourobol, each at its current `main`) runs
+`tools/cross-tool.sh`: crustsmith-diff over 200 seeds, then
+[cobreduce](https://github.com/iladin/cobreduce) on the first program of each failure kind, with
+`crustsmith-diff --judge ... --same-sig` as its test. The tallies and the reduced programs go to the
+job summary, and everything to the `cross-<compiler>` artifact. A compiler that disagrees with
+GnuCOBOL gets a warning annotation rather than a red job, since each run reports where each compiler
+stands; a job goes red only when a tool fails to build or the harness breaks.
+`workflow_dispatch` takes a seed count and a first seed. Locally:
+
+```console
+$ OUROBOL=~/ourobol COBREDUCE=~/cobreduce/cobreduce.py tools/cross-tool.sh ourobol 200 1 out/
+```
 
 **Structural differential.** `tools/difftest.py` runs crustsmith and the Python cobsmith over the same
 seed range and compares aggregate structure (statement mix, block depth, paragraph count). Since
@@ -352,6 +377,8 @@ fuzzing results are unaffected.
 
 | `--compat ferrobol` | `SECTION`s, `PERFORM VARYING` and tables, `PERFORM THRU` and `GO TO`, files and `SORT`, `CALL`, binary usages, class names, `ON SIZE ERROR`, `REMAINDER`, `END-STRING`/`END-UNSTRING`, `VALUE ALL`/`QUOTE`, negative literals, `SET ... TO TRUE`, the next-tier forms (`--no-tier2`); writes `S9(n)` rather than `S999` and `USAGE PACKED-DECIMAL` rather than a bare `PACKED-DECIMAL` | what ferrobol's parser accepts at 03a98c3 (2026-12-15): 100/100 programs compile |
 
+| `--compat ourobol` | files and `SORT`, `CALL`, binary and packed usages, decimal places, level-88 `VALUE ... THRU`, class names, `ON SIZE ERROR`, `STRING`/`UNSTRING`/`INSPECT`, `/` in `COMPUTE` (it becomes `*`), the next-tier forms (`--no-tier2`) | ourobol (2026-12-18) has `LINE SEQUENTIAL` files only, exact 64-bit integer arithmetic with no decimals, and stops on a quotient that feeds more arithmetic |
+
 The individual switches (`--no-redefines`, `--no-conditions`, `--no-sort`,
 `--no-binary`, `--no-group-occurs`, `--no-calls`, `--no-class-names`, `--no-tier2`)
 exist for other targets with their own subsets.
@@ -366,8 +393,9 @@ crustsmith/
 │   ├── exec.rs         # run a process with a timeout
 │   ├── reduce.rs       # statement-level reducer shared by the harnesses
 │   ├── bin/fuzz.rs     # crustsmith-fuzz: GnuCOBOL harness + minimizer
-│   └── bin/diff.rs     # crustsmith-diff: gcobol / cobol2rust / ferrobol vs GnuCOBOL
+│   └── bin/diff.rs     # crustsmith-diff: gcobol / cobol2rust / ferrobol / ourobol vs GnuCOBOL
 ├── tools/
+│   ├── cross-tool.sh   # crustsmith-diff for one compiler, then cobreduce on each failure
 │   ├── difftest.py     # differential structural comparison vs cobsmith
 │   └── repro/          # reproducers for compiler bugs crustsmith found
 ├── examples/
@@ -375,6 +403,7 @@ crustsmith/
 ├── assets/             # README artwork
 └── .github/workflows/
     ├── ci.yml          # build + unit tests + 1000-seed check + GnuCOBOL fuzz + diff
+    ├── cross-tool.yml  # every compiler vs GnuCOBOL 3.2 on Ubuntu 26.04, cobreduce on failures
     └── release.yml     # tagged releases: linux/windows/macos binaries
 ```
 

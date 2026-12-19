@@ -248,7 +248,7 @@ pub enum Feature {
     /// sometimes with arithmetic in the offset (M07, M08, M09)
     RefMod,
     /// A MOVE source reference-modified with no length (`A(off:)`). gcobol
-    /// 15.2 moves LENGTH OF A characters from the offset when the target is
+    /// 15.2 and 16 move LENGTH OF A characters from the offset when the target is
     /// as long as A, so the target gets bytes from past the end of A.
     /// Without it, a source's reference modification always has a length.
     RefModTail,
@@ -256,6 +256,18 @@ pub enum Feature {
     Initialize,
     /// Hexadecimal literals `X"41"` (M18; COBOL 2002 and later)
     HexLiterals,
+    /// Numeric items with decimal places (`9(5)V99`)
+    Decimals,
+    /// USAGE PACKED-DECIMAL
+    PackedDecimal,
+    /// Level-88 value ranges (`VALUE 1 THRU 5`); without them a condition
+    /// name gets a single value
+    ConditionRanges,
+    /// STRING, UNSTRING and INSPECT statements
+    StringOps,
+    /// Division inside a COMPUTE expression; without it `/` becomes `*`
+    /// (the DIVIDE statement is still written)
+    Quotients,
 }
 
 /// The next-tier audit forms crustsmith writes so far (issue #1, action 2).
@@ -345,11 +357,34 @@ impl Profile {
                 ],
                 ..Profile::default()
             }),
+            "ourobol" => Some(Profile {
+                files: false,
+                sort: false,
+                omit: vec![
+                    Feature::Binary,
+                    Feature::Calls,
+                    Feature::ClassNames,
+                    Feature::Decimals,
+                    Feature::PackedDecimal,
+                    Feature::ConditionRanges,
+                    Feature::SizeError,
+                    Feature::StringOps,
+                    Feature::Quotients,
+                    // the audit's next tier (issue #1, action 2), not yet
+                    // checked against ourobol
+                    Feature::EvaluateTrue,
+                    Feature::InspectReplacing,
+                    Feature::RefMod,
+                    Feature::Initialize,
+                    Feature::HexLiterals,
+                ],
+                ..Profile::default()
+            }),
             _ => None,
         }
     }
 
-    pub const NAMES: &'static [&'static str] = &["cobol2rust", "ferrobol"];
+    pub const NAMES: &'static [&'static str] = &["cobol2rust", "ferrobol", "ourobol"];
 
     /// A generator for `seed` restricted to this profile.
     pub fn generator(&self, seed: u64, statements: i32, coverage: bool) -> Cobsmith {
@@ -477,6 +512,12 @@ impl Cobsmith {
     /// Fixed-format COBOL: keep lines <= `limit` columns by wrapping at
     /// whitespace outside string literals. A continuation line may start
     /// anywhere in area B (col >= 12), so ind+8 is legal.
+    ///
+    /// A continuation line never starts with `*`: ferrobol (and some other
+    /// tools) read a line whose first non-blank character is `*` as a
+    /// comment, which silently drops the rest of an expression. When the
+    /// break would land just before a `*` operator, the operand in front of
+    /// it moves down too (`A + 1` / `* A` becomes `A +` / `1 * A`).
     pub fn fit(line: &str, limit: usize) -> Vec<String> {
         if line.len() <= limit {
             return vec![line.to_string()];
@@ -493,10 +534,27 @@ impl Cobsmith {
         let parts = tokenize(stripped, true);
         let mut out: Vec<String> = Vec::new();
         let mut cur = " ".repeat(ind);
+        // where the last word on `cur` starts (a string literal is one word)
+        let mut last_word: Option<usize> = None;
         for p in parts {
             if cur.len() + p.len() > limit && !cur.trim().is_empty() && !p.trim().is_empty() {
-                out.push(cur.trim_end().to_string());
-                cur = cont.clone();
+                let keep = last_word.filter(|&i| p.starts_with('*') && !cur[..i].trim().is_empty());
+                match keep {
+                    Some(i) => {
+                        // take the last word down with the operator
+                        let last = cur[i..].to_string();
+                        out.push(cur[..i].trim_end().to_string());
+                        cur = format!("{}{}", cont, last);
+                    }
+                    None => {
+                        out.push(cur.trim_end().to_string());
+                        cur = cont.clone();
+                    }
+                }
+                last_word = None;
+            }
+            if !p.trim().is_empty() {
+                last_word = Some(cur.len());
             }
             cur.push_str(&p);
         }
@@ -601,7 +659,7 @@ impl Cobsmith {
         };
         let mut pic = pic;
         let mut frac = 0;
-        if self.rng.random_bool(0.3) {
+        if self.rng.random_bool(0.3) && self.allows(Feature::Decimals) {
             frac = self.rng.random_range(1..4);
             pic.push('V');
             for _ in 0..frac {
@@ -609,7 +667,7 @@ impl Cobsmith {
             }
         }
         let shorthand = self.allows(Feature::PicShorthand);
-        let usage = if self.rng.random_bool(0.12) {
+        let usage = if self.rng.random_bool(0.12) && self.allows(Feature::PackedDecimal) {
             // PACKED-DECIMAL is the standard USAGE; the COMP-3 abbreviation
             // is a GnuCOBOL/IBM extension that strict dialects (cobol85/2002/
             // 2014) reject as "reserved in another dialect".
@@ -1000,7 +1058,7 @@ impl Cobsmith {
                 continue;
             }
             let cap = 10i64.pow(v.int_digits.max(1) as u32);
-            let spec = if self.rng.random_bool(0.3) {
+            let spec = if self.rng.random_bool(0.3) || !self.allows(Feature::ConditionRanges) {
                 let v0 = self.rng.random_range(0..cap.min(100));
                 format!("VALUE {}", v0)
             } else {
@@ -1151,7 +1209,10 @@ impl Cobsmith {
         if depth >= 2 || self.rng.random::<f64>() < 0.25 {
             return self.num_operand();
         }
-        let op = ["+", "-", "*", "/"][self.rng.random_range(0..4)];
+        let mut op = ["+", "-", "*", "/"][self.rng.random_range(0..4)];
+        if op == "/" && !self.allows(Feature::Quotients) {
+            op = "*";
+        }
         let a = self.expr(depth + 1);
         let mut b = self.expr(depth + 1);
         if op == "/" {
@@ -1273,10 +1334,11 @@ impl Cobsmith {
         push("loop_until", BASE_WEIGHTS[5], true, &mut kinds);
         push("loop_varying", BASE_WEIGHTS[6], self.tables, &mut kinds);
         push("evaluate", BASE_WEIGHTS[7], true, &mut kinds);
-        push("inspect", BASE_WEIGHTS[8], !self.alpha.is_empty(), &mut kinds);
-        push("string", BASE_WEIGHTS[9], self.alpha.len() >= 2, &mut kinds);
+        let string_ops = self.allows(Feature::StringOps);
+        push("inspect", BASE_WEIGHTS[8], string_ops && !self.alpha.is_empty(), &mut kinds);
+        push("string", BASE_WEIGHTS[9], string_ops && self.alpha.len() >= 2, &mut kinds);
         push("perform_para", BASE_WEIGHTS[10], !self.paras.is_empty(), &mut kinds);
-        push("unstring", BASE_WEIGHTS[11], self.alpha.len() >= 2, &mut kinds);
+        push("unstring", BASE_WEIGHTS[11], string_ops && self.alpha.len() >= 2, &mut kinds);
         push("set_cond", BASE_WEIGHTS[12], !self.conds.is_empty(), &mut kinds);
         push("file_io", BASE_WEIGHTS[13], self.files, &mut kinds);
         push("sort", BASE_WEIGHTS[14], self.files, &mut kinds);
@@ -2608,6 +2670,45 @@ mod tests {
         }
     }
 
+    /// A line whose first non-blank character is `*` (other than a `*>`
+    /// comment) is a comment to ferrobol, so wrapping must never make one.
+    fn starts_with_star(line: &str) -> bool {
+        let t = line.trim_start();
+        t.starts_with('*') && !t.starts_with("*>")
+    }
+
+    #[test]
+    fn fit_never_starts_a_line_with_star() {
+        let line = format!("{}COMPUTE WS-RESULT-ABC12 = WS-NUM-DEF34 + WS-NUM-GHI56 * WS-NUM-JKL78", " ".repeat(12));
+        let out = Cobsmith::fit(&line, 66);
+        assert!(out.len() > 1, "{:?}", out);
+        for l in &out {
+            assert!(l.chars().count() <= 66, "long line: {}", l);
+            assert!(!starts_with_star(l), "line starts with *: {:?}", out);
+        }
+        // the operand before the operator moved down with it
+        assert!(out[1].trim_start().starts_with("WS-NUM-GHI56 * "), "{:?}", out);
+        assert_eq!(out.join(" ").split_whitespace().collect::<Vec<_>>(), line.split_whitespace().collect::<Vec<_>>());
+        // a string literal in front of the operator moves down whole
+        let lit = format!("{}DISPLAY \"A B C D E F G H\" * X", " ".repeat(12));
+        let out = Cobsmith::fit(&lit, 38);
+        assert!(out.iter().all(|l| !starts_with_star(l)), "{:?}", out);
+        assert!(out.iter().any(|l| l.contains("\"A B C D E F G H\"")), "{:?}", out);
+    }
+
+    #[test]
+    fn no_continuation_line_starts_with_star() {
+        // crustsmith issue #7: 15 of 300 ferrobol-profile programs had one
+        let ferrobol = Profile::compat("ferrobol").unwrap();
+        for s in 1..=300u64 {
+            for (name, text) in [("default", gen(s, 40)), ("ferrobol", ferrobol.generator(s, 40, true).generate("COBRAND-X", ""))] {
+                for line in text.lines() {
+                    assert!(!starts_with_star(line), "{} seed {}: {:?}", name, s, line);
+                }
+            }
+        }
+    }
+
     #[test]
     fn no_comp3_extension_in_output() {
         // COMP-3 is rejected by strict GnuCOBOL dialects; we emit PACKED-DECIMAL.
@@ -2801,6 +2902,31 @@ mod tests {
         let mut p = p.clone();
         p.omit.push(Feature::ImplDefined);
         p.generator(s, 50, true).generate("COBRAND-X", "").to_uppercase()
+    }
+
+    #[test]
+    fn ourobol_profile_stays_in_its_subset() {
+        let p = Profile::compat("ourobol").unwrap();
+        for s in 1..=150u64 {
+            let t = profile_text(&p, s).to_ascii_uppercase();
+            for bad in [
+                "PACKED-DECIMAL", "BINARY", "COMP-5", "SELECT ", " SD ", "CALL ", " CLASS ", "ON SIZE",
+                "STRING ", "INSPECT ", " THRU ", " THROUGH ",
+            ] {
+                // PERFORM ... THRU is fine; only a level-88 VALUE range is not
+                let hit = t.lines().any(|l| l.contains(bad) && !(bad.contains("THR") && l.contains("PERFORM")));
+                assert!(!hit, "seed {} emitted {:?}", s, bad);
+            }
+            for l in t.lines() {
+                if let Some(pic) = l.split(" PIC ").nth(1).and_then(|r| r.split_whitespace().next()) {
+                    assert!(!pic.contains('V'), "seed {} decimal picture: {}", s, l);
+                }
+            }
+            for l in t.lines().filter(|l| l.contains("COMPUTE") || l.trim_start().starts_with(['(', '+', '-', '*'])) {
+                assert!(!l.contains(" / "), "seed {} quotient: {}", s, l);
+            }
+            assert!(check_program(&t).is_none(), "seed {}: {:?}", s, check_program(&t));
+        }
     }
 
     #[test]
