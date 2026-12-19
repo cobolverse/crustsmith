@@ -6,9 +6,10 @@
 //! and runs the same text, and the two outputs are compared.
 //!
 //! Usage:
-//!   crustsmith-diff [N] [start] --compilers gcobol,cobol2rust,ferrobol
+//!   crustsmith-diff [N] [start] --compilers gcobol,cobol2rust,ferrobol,ourobol
 //!                   [--cobc PATH] [--gcobol PATH] [--cobol2rust PATH/cobol2rust.py]
 //!                   [--python PATH] [--rustc PATH] [--ferrobol PATH]
+//!                   [--ourobol DIR] [--cc PATH]
 //!                   [--work DIR] [--no-minimize] [--min-budget N] [--known-bugs]
 //!
 //! Outcomes, per compiler and seed:
@@ -17,7 +18,8 @@
 //!   CRASH      compiled, then exited non-zero or timed out            (bug)
 //!   BROKEN     a translator wrote code its own back end can't build   (bug)
 //!   REJECT     refused the program: a bug for gcobol, and "not supported
-//!              yet" for the subset compilers (cobol2rust, ferrobol)
+//!              yet" for the subset compilers (cobol2rust, ferrobol,
+//!              ourobol)
 //!   skip       GnuCOBOL itself failed on the program (crustsmith's problem;
 //!              crustsmith-fuzz catches those)
 //!
@@ -25,6 +27,15 @@
 //! failing program per compiler and outcome is shrunk statement by statement
 //! (while it keeps failing the same way) and kept, with both outputs, under
 //! the work directory. Exit status is 1 if any bug outcome was seen.
+//!
+//! One program, as an interestingness test for a reducer such as cobreduce:
+//!   crustsmith-diff --judge prog.cbl --compiler C --save-sig FILE   (record)
+//!   crustsmith-diff --judge prog.cbl --compiler C --same-sig FILE   (test)
+//! The signature is the outcome kind and the shape of its first line
+//! (digit runs -> 9, letter runs -> A, positions dropped), so a reduction
+//! cannot drift onto a different bug. --same-sig exits 0 when the program
+//! still fails that way, 1 when not. GnuCOBOL runs with -debug here, so an
+//! out-of-range subscript is a skip rather than a "difference".
 
 use crustsmith::exec::{run_with_timeout, Ran};
 use crustsmith::reduce::minimize;
@@ -56,6 +67,7 @@ enum Compiler {
     Gcobol,
     Cobol2Rust,
     Ferrobol,
+    Ourobol,
 }
 
 impl Compiler {
@@ -65,6 +77,7 @@ impl Compiler {
             "gcobol" => Some(Compiler::Gcobol),
             "cobol2rust" => Some(Compiler::Cobol2Rust),
             "ferrobol" => Some(Compiler::Ferrobol),
+            "ourobol" => Some(Compiler::Ourobol),
             _ => None,
         }
     }
@@ -74,12 +87,13 @@ impl Compiler {
             Compiler::Gcobol => "gcobol",
             Compiler::Cobol2Rust => "cobol2rust",
             Compiler::Ferrobol => "ferrobol",
+            Compiler::Ourobol => "ourobol",
         }
     }
     /// Full compilers must accept every program crustsmith writes for them;
     /// subset compilers may reject what they have not implemented yet.
     fn is_subset(self) -> bool {
-        matches!(self, Compiler::Cobol2Rust | Compiler::Ferrobol)
+        matches!(self, Compiler::Cobol2Rust | Compiler::Ferrobol | Compiler::Ourobol)
     }
     /// What crustsmith writes for this compiler. Without `known_bugs`, forms
     /// that hit a reported bug (KNOWN_BUGS in this file) are left out, so a
@@ -100,6 +114,7 @@ impl Compiler {
             },
             Compiler::Cobol2Rust => Profile::compat("cobol2rust").unwrap(),
             Compiler::Ferrobol => Profile::compat("ferrobol").unwrap(),
+            Compiler::Ourobol => Profile::compat("ourobol").unwrap(),
         }
     }
 }
@@ -147,6 +162,10 @@ struct Tools {
     python: String,
     rustc: String,
     ferrobol: String,
+    /// ourobol's checkout: build/ouro (run `make` there first) and rt/
+    ourobol: Option<PathBuf>,
+    cc: String,
+    cobc_flags: Vec<String>,
 }
 
 /// A program's run: what it printed, or why it did not get that far.
@@ -231,7 +250,7 @@ impl Harness {
         match c {
             Compiler::GnuCobol => {
                 let mut k = self.cmd(&self.tools.cobc, &dir);
-                k.arg("-x").arg("-o").arg(&exe).arg(&src);
+                k.args(&self.tools.cobc_flags).arg("-x").arg("-o").arg(&exe).arg(&src);
                 if let Err(e) = self.compile_with(k, "cobc") {
                     return Run::Rejected(e);
                 }
@@ -286,6 +305,22 @@ impl Harness {
                     }
                     Err(e) => Run::Broken(format!("cannot run ferrobol: {}", e)),
                 }
+            }
+            Compiler::Ourobol => {
+                // ourobol reads ouro-in.cob and writes ouro-out.c in its
+                // working directory; cc builds that against rt/ouro.h
+                let root = self.tools.ourobol.as_ref().expect("checked in main");
+                std::fs::write(dir.join("ouro-in.cob"), text).expect("write ouro-in.cob");
+                let k = self.cmd(&root.join("build").join("ouro").to_string_lossy(), &dir);
+                if let Err(e) = self.compile_with(k, "ourobol") {
+                    return Run::Rejected(e);
+                }
+                let mut k = self.cmd(&self.tools.cc, &dir);
+                k.arg("-O1").arg("-w").arg("-I").arg(root.join("rt")).arg("-o").arg(&exe).arg(dir.join("ouro-out.c"));
+                if let Err(e) = self.compile_with(k, "cc") {
+                    return Run::Broken(format!("generated C does not build: {}", e));
+                }
+                self.run_exe(&dir, &exe)
             }
         }
     }
@@ -355,15 +390,49 @@ fn strip_positions(s: &str) -> String {
     out
 }
 
+/// Digit runs -> 9, letter runs -> A: the shape of a symptom, for --same-sig.
+fn shape(s: &str) -> String {
+    let mut out = String::new();
+    let mut last = ' ';
+    for ch in s.chars() {
+        let c = if ch.is_ascii_digit() {
+            '9'
+        } else if ch.is_alphabetic() {
+            'A'
+        } else {
+            ch
+        };
+        if (c == '9' || c == 'A') && c == last {
+            continue;
+        }
+        out.push(c);
+        last = c;
+    }
+    out
+}
+
+/// An outcome's signature: its kind and the shape of its first detail line,
+/// without the "line N:" a DIFF starts with (that moves while reducing).
+fn signature(o: &Outcome) -> String {
+    let d = o.detail();
+    let d = match (o, d.find(": ")) {
+        (Outcome::Diff(_), Some(i)) if d.starts_with("line ") => &d[i + 2..],
+        _ => d,
+    };
+    let first = d.split(" | ").next().unwrap_or("");
+    format!("{} {}", o.kind(), shape(first))
+}
+
 fn same_kind(a: &Outcome, b: &Outcome) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: crustsmith-diff [N] [start] --compilers gcobol,cobol2rust,ferrobol\n\
+        "usage: crustsmith-diff [N] [start] --compilers gcobol,cobol2rust,ferrobol,ourobol\n\
          \x20      [--cobc PATH] [--gcobol PATH] [--cobol2rust PATH/cobol2rust.py]\n\
-         \x20      [--python PATH] [--rustc PATH] [--ferrobol PATH] [--work DIR] [--no-minimize] [--min-budget N] [--known-bugs]"
+         \x20      [--python PATH] [--rustc PATH] [--ferrobol PATH] [--ourobol DIR] [--cc PATH] [--work DIR] [--no-minimize] [--min-budget N] [--known-bugs]\n\
+         \x20      crustsmith-diff --judge prog.cbl --compiler C [--save-sig FILE | --same-sig FILE] [tool flags]"
     );
     std::process::exit(2);
 }
@@ -380,11 +449,18 @@ fn main() {
         python: env("PYTHON", "python3"),
         rustc: env("RUSTC", "rustc"),
         ferrobol: env("FERROBOL", "ferrobol"),
+        ourobol: std::env::var("OUROBOL").ok().map(PathBuf::from),
+        cc: env("CC", "cc"),
+        cobc_flags: Vec::new(),
     };
     let mut work: Option<PathBuf> = None;
     let mut do_min = true;
     let mut min_budget: i32 = 300;
     let mut known_bugs = false;
+    let mut judge: Option<PathBuf> = None;
+    let mut judge_compiler: Option<Compiler> = None;
+    let mut save_sig: Option<PathBuf> = None;
+    let mut same_sig: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -399,7 +475,7 @@ fn main() {
                         }
                         Some(c) => compilers.push(c),
                         None => {
-                            eprintln!("unknown compiler {:?} (gcobol, cobol2rust, ferrobol)", s);
+                            eprintln!("unknown compiler {:?} (gcobol, cobol2rust, ferrobol, ourobol)", s);
                             std::process::exit(2);
                         }
                     }
@@ -412,7 +488,16 @@ fn main() {
             "--python" => { tools.python = val(i); i += 1; }
             "--rustc" => { tools.rustc = val(i); i += 1; }
             "--ferrobol" => { tools.ferrobol = val(i); i += 1; }
+            "--ourobol" => { tools.ourobol = Some(PathBuf::from(val(i))); i += 1; }
+            "--cc" => { tools.cc = val(i); i += 1; }
             "--work" => { work = Some(PathBuf::from(val(i))); i += 1; }
+            "--judge" => { judge = Some(PathBuf::from(val(i))); i += 1; }
+            "--compiler" => {
+                judge_compiler = Some(Compiler::parse(&val(i)).filter(|c| *c != Compiler::GnuCobol).unwrap_or_else(|| usage()));
+                i += 1;
+            }
+            "--save-sig" => { save_sig = Some(PathBuf::from(val(i))); i += 1; }
+            "--same-sig" => { same_sig = Some(PathBuf::from(val(i))); i += 1; }
             "--no-minimize" => do_min = false,
             "--known-bugs" => known_bugs = true,
             "--min-budget" => {
@@ -427,11 +512,25 @@ fn main() {
         }
         i += 1;
     }
+    if let Some(c) = judge_compiler {
+        compilers.push(c);
+    }
     if compilers.is_empty() {
         usage();
     }
     compilers.sort();
     compilers.dedup();
+    if compilers.contains(&Compiler::Ourobol) {
+        match &tools.ourobol {
+            Some(d) if d.join("build").join("ouro").is_file() => {
+                tools.ourobol = Some(std::fs::canonicalize(d).expect("cannot resolve --ourobol"));
+            }
+            _ => {
+                eprintln!("ourobol needs --ourobol <checkout> (or $OUROBOL) with build/ouro built by `make`");
+                std::process::exit(2);
+            }
+        }
+    }
     if compilers.contains(&Compiler::Cobol2Rust) && tools.cobol2rust.is_none() {
         eprintln!("cobol2rust needs --cobol2rust <path to cobol2rust.py> (or $COBOL2RUST)");
         std::process::exit(2);
@@ -443,6 +542,32 @@ fn main() {
     // the compilers run inside per-program directories under it: a relative
     // --work made every path wrong there and every program a "skip"
     let work = std::fs::canonicalize(&work).expect("cannot resolve work dir");
+    if let Some(file) = judge {
+        // one program: print its outcome, and record or compare its signature
+        let c = match (judge_compiler, compilers.as_slice()) {
+            (Some(c), _) => c,
+            (None, [c]) => *c,
+            _ => usage(),
+        };
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| {
+            eprintln!("cannot read {}: {}", file.display(), e);
+            std::process::exit(2);
+        });
+        tools.cobc_flags.push("-debug".to_string());
+        let h = Harness { tools, work: work.clone(), counter: std::cell::Cell::new(0) };
+        let out = h.judge(c, &text, &mut HashMap::new());
+        let sig = signature(&out);
+        let _ = std::fs::remove_dir_all(&work);
+        println!("{} {}: {} {}", file.display(), c.name(), out.kind(), out.detail());
+        if let Some(p) = save_sig {
+            std::fs::write(&p, format!("{}\n", sig)).expect("cannot write --save-sig");
+        }
+        if let Some(p) = same_sig {
+            let want = std::fs::read_to_string(&p).unwrap_or_default();
+            std::process::exit(if want.trim_end() == sig { 0 } else { 1 });
+        }
+        std::process::exit(if out.is_bug(c) { 1 } else { 0 });
+    }
     let h = Harness { tools, work: work.clone(), counter: std::cell::Cell::new(0) };
 
     // tally[compiler][kind] = count; reasons[compiler][first line] = count
