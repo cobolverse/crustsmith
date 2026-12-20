@@ -2,6 +2,9 @@ name: Pages
 
 # The project site (site/): static pages plus crustsmith.wasm, the generator
 # compiled from this commit. Pull requests build it; main deploys it.
+# It also serves agreement.json, the compiler agreement board's data, from the
+# newest nightly Cross-tool run on main (the board itself is on
+# https://cobolverse.github.io/#agreement, which reads /crustsmith/agreement.json).
 # Settings > Pages > Source must be "GitHub Actions".
 
 on:
@@ -10,9 +13,14 @@ on:
   pull_request:
     paths: ["site/**", "src/lib.rs", "assets/**", "Cargo.toml", ".github/workflows/pages.yml"]
   workflow_dispatch:
+  workflow_run:
+    workflows: [Cross-tool]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -34,6 +42,21 @@ jobs:
         run: |
           cargo build --release --locked
           node site/test-parity.mjs _site/crustsmith.wasm target/release/crustsmith
+      - name: The newest nightly board (agreement.json)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # artifacts named "agreement" come only from nightly runs on main
+          url=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=agreement&per_page=20" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")][0].archive_download_url // empty')
+          if [ -z "$url" ]; then
+            echo "::notice::No nightly agreement artifact yet; the board shows its empty state"
+            exit 0
+          fi
+          gh api "$url" > agreement.zip
+          unzip -o -q agreement.zip agreement.json -d _site
+          python3 -m json.tool _site/agreement.json > /dev/null
+          python3 -c "import json; d = json.load(open('_site/agreement.json')); print(d['date'], [(r['name'], r['agree'], r['programs']) for r in d['compilers']])"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
