@@ -56,7 +56,7 @@ jobs:
         run: cargo build --release --locked
       - name: Fetch cobreduce
         run: |
-          git clone --depth 1 https://github.com/iladin/cobreduce "$RUNNER_TEMP/cobreduce"
+          git clone --depth 1 https://github.com/cobolverse/cobreduce "$RUNNER_TEMP/cobreduce"
           echo "COBREDUCE=$RUNNER_TEMP/cobreduce/cobreduce.py" >> "$GITHUB_ENV"
       - name: Fetch and build ${{ matrix.compiler }} (main)
         run: |

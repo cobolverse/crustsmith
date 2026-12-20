@@ -6,85 +6,86 @@ on:
   pull_request:
   workflow_dispatch:
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   build-test:
-    name: Build, unit tests, structural check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build (release)
-        run: cargo build --release --locked
-      - name: Unit tests
-        run: cargo test --lib --locked
-      - name: Structural check (1000 seeds)
-        run: |
-          for s in $(seq 1 1000); do
-            ./target/release/crustsmith --seed "$s" --statements 50 --check >/dev/null 2>&1 \
-              || { echo "structural check FAILED at seed $s"; \
-                   ./target/release/crustsmith --seed "$s" --statements 50 --check 2>&1 | grep FAIL; exit 1; }
-          done
-          echo "1000/1000 structural checks OK"
+    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@shared-ci
+    with:
+      name: Build, unit tests, structural check
+      rust: stable
+      env: |
+        CARGO_TERM_COLOR=always
+      run: |
+        echo "::group::Build (release)"
+        cargo build --release --locked
+        echo "::endgroup::"
+        echo "::group::Unit tests"
+        cargo test --lib --locked
+        echo "::endgroup::"
+        echo "::group::Structural check (1000 seeds)"
+        for s in $(seq 1 1000); do
+          ./target/release/crustsmith --seed "$s" --statements 50 --check >/dev/null 2>&1 \
+            || { echo "structural check FAILED at seed $s"; \
+                 ./target/release/crustsmith --seed "$s" --statements 50 --check 2>&1 | grep FAIL; exit 1; }
+        done
+        echo "1000/1000 structural checks OK"
+        echo "::endgroup::"
 
   fuzz-gnucobol:
-    name: Fuzz against GnuCOBOL
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install GnuCOBOL
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gnucobol3 || sudo apt-get install -y gnucobol
-          cobc --version | head -1
-      - name: Build (release)
-        run: cargo build --release --locked
-      - name: Fuzz (default dialect, 200 seeds)
-        run: ./target/release/crustsmith-fuzz 200 1
-      - name: Fuzz (cobol2002 dialect, 50 seeds)
-        run: ./target/release/crustsmith-fuzz 50 1000 --std cobol2002
-      - name: Fuzz (cobol85 dialect, 50 seeds)
-        run: ./target/release/crustsmith-fuzz 50 2000 --std cobol85
+    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@shared-ci
+    with:
+      name: Fuzz against GnuCOBOL
+      rust: stable
+      gnucobol: true
+      env: |
+        CARGO_TERM_COLOR=always
+      run: |
+        echo "::group::Build (release)"
+        cargo build --release --locked
+        echo "::endgroup::"
+        echo "::group::Fuzz (default dialect, 200 seeds)"
+        ./target/release/crustsmith-fuzz 200 1
+        echo "::endgroup::"
+        echo "::group::Fuzz (cobol2002 dialect, 50 seeds)"
+        ./target/release/crustsmith-fuzz 50 1000 --std cobol2002
+        echo "::endgroup::"
+        echo "::group::Fuzz (cobol85 dialect, 50 seeds)"
+        ./target/release/crustsmith-fuzz 50 2000 --std cobol85
+        echo "::endgroup::"
 
   diff:
-    name: Differential fuzz (gcobol, cobol2rust, ferrobol vs GnuCOBOL)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install GnuCOBOL and gcobol
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gnucobol gcobol python3
-          cobc --version | head -1
-          gcobol --version | head -1
-      - name: Build (release)
-        run: cargo build --release --locked
-      - name: gcobol vs GnuCOBOL (200 seeds, must be green)
-        run: ./target/release/crustsmith-diff 200 1 --compilers gcobol --work diff-gcobol
-      - name: Fetch and build cobol2rust and ferrobol (main)
-        run: |
-          git clone --depth 1 https://github.com/cobolverse/cobol2rust "$RUNNER_TEMP/cobol2rust"
-          git clone --depth 1 https://github.com/cobolverse/ferrobol "$RUNNER_TEMP/ferrobol"
-          # ferrobol's rust-toolchain.toml pins a Windows toolchain
-          (cd "$RUNNER_TEMP/ferrobol" && RUSTUP_TOOLCHAIN=stable cargo build --release)
-      - name: cobol2rust vs GnuCOBOL (100 seeds, informational)
-        continue-on-error: true
-        run: |
-          ./target/release/crustsmith-diff 100 1 --compilers cobol2rust \
-            --cobol2rust "$RUNNER_TEMP/cobol2rust/cobol2rust.py" --work diff-cobol2rust
-      - name: ferrobol vs GnuCOBOL (100 seeds, informational)
-        continue-on-error: true
-        run: |
-          ./target/release/crustsmith-diff 100 1 --compilers ferrobol \
-            --ferrobol "$RUNNER_TEMP/ferrobol/target/release/ferrobol" --work diff-ferrobol
-      - name: Keep the reduced failures
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: crustsmith-diff
-          path: diff-*/
-          if-no-files-found: ignore
+    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@shared-ci
+    with:
+      name: Differential fuzz (gcobol, cobol2rust, ferrobol vs GnuCOBOL)
+      rust: stable
+      gnucobol: true
+      # the runner image's gcobol (15.2 on ubuntu-latest): the must-pass reference stays on it
+      gcobol: distro
+      apt: python3
+      env: |
+        CARGO_TERM_COLOR=always
+      run: |
+        echo "::group::Build (release)"
+        cargo build --release --locked
+        echo "::endgroup::"
+        echo "::group::gcobol vs GnuCOBOL (200 seeds, must be green)"
+        ./target/release/crustsmith-diff 200 1 --compilers gcobol --work diff-gcobol
+        echo "::endgroup::"
+        echo "::group::Fetch and build cobol2rust and ferrobol (main)"
+        git clone -q --depth 1 https://github.com/cobolverse/cobol2rust "$RUNNER_TEMP/cobol2rust"
+        git clone -q --depth 1 https://github.com/cobolverse/ferrobol "$RUNNER_TEMP/ferrobol"
+        # ferrobol's rust-toolchain.toml pins a Windows toolchain
+        (cd "$RUNNER_TEMP/ferrobol" && RUSTUP_TOOLCHAIN=stable cargo build --release)
+        echo "::endgroup::"
+        echo "::group::cobol2rust vs GnuCOBOL (100 seeds, informational)"
+        ./target/release/crustsmith-diff 100 1 --compilers cobol2rust \
+          --cobol2rust "$RUNNER_TEMP/cobol2rust/cobol2rust.py" --work diff-cobol2rust \
+          || echo "::warning::cobol2rust differs from GnuCOBOL (informational)"
+        echo "::endgroup::"
+        echo "::group::ferrobol vs GnuCOBOL (100 seeds, informational)"
+        ./target/release/crustsmith-diff 100 1 --compilers ferrobol \
+          --ferrobol "$RUNNER_TEMP/ferrobol/target/release/ferrobol" --work diff-ferrobol \
+          || echo "::warning::ferrobol differs from GnuCOBOL (informational)"
+        echo "::endgroup::"
+      # the reduced failures
+      artifact-name: crustsmith-diff
+      artifact-path: diff-*/
