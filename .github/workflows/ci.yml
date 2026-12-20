@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-test:
-    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@shared-ci
+    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@main
     with:
       name: Build, unit tests, structural check
       rust: stable
@@ -31,7 +31,7 @@ jobs:
         echo "::endgroup::"
 
   fuzz-gnucobol:
-    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@shared-ci
+    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@main
     with:
       name: Fuzz against GnuCOBOL
       rust: stable
@@ -53,7 +53,7 @@ jobs:
         echo "::endgroup::"
 
   diff:
-    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@shared-ci
+    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@main
     with:
       name: Differential fuzz (gcobol, cobol2rust, ferrobol vs GnuCOBOL)
       rust: stable
