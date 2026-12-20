@@ -1,16 +1,29 @@
 name: Cross-tool
 
-# crustsmith programs through every COBOL compiler in the family, against
-# GnuCOBOL 3.2 as the reference: gcobol 16, cobol2rust, ferrobol and ourobol
-# (all at their current main). The first program of each failure kind is
-# shrunk with cobreduce, and the reduced programs land in the job summary
-# and the artifacts.
+# Every compiler in the cobolverse family against a reference, nightly:
+#   gcobol 16, cobol2rust, ferrobol, ourobol: crustsmith programs, against GnuCOBOL 3.2
+#   cobolc (a C compiler written in COBOL):  Csmith programs, against gcc -m32
+# each at its current main. The first program of each failure kind is shrunk
+# (cobreduce for COBOL, creduce for C) and lands in the job summary and the
+# artifacts.
 #
-# A compiler that disagrees with GnuCOBOL gets a warning annotation and a
-# job summary, not a red job: the subset compilers are still growing, and
-# this run reports where each one stands. A job goes red only when a tool
-# fails to build or the harness itself breaks.
-# Locally: tools/cross-tool.sh COMPILER N START OUT.
+# The report job merges the rows into agreement.json, the compiler agreement
+# board on https://cobolverse.github.io/#agreement (Pages.yml publishes it as
+# https://cobolverse.github.io/crustsmith/agreement.json), and, on the nightly
+# run, files each reduced failure as an issue in the compiler's repository:
+# once per failure signature, labelled cross-tool (tools/nightly.py file).
+# gcobol's are listed for GCC Bugzilla instead, by hand.
+#
+# Filing needs the CROSS_TOOL_TOKEN secret: a fine-grained token with
+# Issues: read and write on cobolverse/cobol2rust, ferrobol, ourobol and cobolc.
+# Without it the report is a dry run that lists what it would file.
+#
+# A compiler that disagrees with its reference gets a warning annotation, not a
+# red job: the run reports where each one stands. A job goes red only when a
+# tool fails to build or the harness itself breaks.
+# Nightly runs take fresh seeds (1000 per day since 1970); pushes and pull
+# requests run seeds 1-200 so their results compare.
+# Locally: tools/cross-tool.sh COMPILER N START OUT, tools/cobolc-fuzz.sh COBOLC N START OUT.
 
 on:
   push:
@@ -24,17 +37,44 @@ on:
         description: Number of seeds per compiler
         default: "200"
       start:
-        description: First seed
-        default: "1"
+        description: First seed (empty for tonight's fresh seeds)
+        default: ""
+      file_issues:
+        description: File issues for what it finds
+        type: boolean
+        default: true
 
 env:
   CARGO_TERM_COLOR: always
-  SEEDS: ${{ inputs.seeds || '200' }}
-  START: ${{ inputs.start || '1' }}
+
+permissions:
+  contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      seeds: ${{ steps.p.outputs.seeds }}
+      start: ${{ steps.p.outputs.start }}
+      nightly: ${{ steps.p.outputs.nightly }}
+    steps:
+      - id: p
+        run: |
+          seeds="${{ inputs.seeds || '200' }}"
+          start="${{ inputs.start }}"
+          nightly=false
+          if [ "${{ github.event_name }}" = schedule ] || [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            nightly=true
+            # a fresh range every day, reproducible from the date
+            [ -n "$start" ] || start=$(( $(date -u +%s) / 86400 * 1000 + 1 ))
+          fi
+          [ -n "$start" ] || start=1
+          echo "seeds=$seeds start=$start nightly=$nightly"
+          { echo "seeds=$seeds"; echo "start=$start"; echo "nightly=$nightly"; } >> "$GITHUB_OUTPUT"
+
   compare:
     name: ${{ matrix.compiler }} vs GnuCOBOL 3.2
+    needs: plan
     runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 60
@@ -42,6 +82,9 @@ jobs:
       fail-fast: false
       matrix:
         compiler: [gcobol, cobol2rust, ferrobol, ourobol]
+    env:
+      SEEDS: ${{ needs.plan.outputs.seeds }}
+      START: ${{ needs.plan.outputs.start }}
     steps:
       - name: Install GnuCOBOL 3.2, gcobol 16, cc, Python
         run: |
@@ -56,14 +99,16 @@ jobs:
         run: cargo build --release --locked
       - name: Fetch cobreduce
         run: |
-          git clone --depth 1 https://github.com/iladin/cobreduce "$RUNNER_TEMP/cobreduce"
+          git clone --depth 1 https://github.com/cobolverse/cobreduce "$RUNNER_TEMP/cobreduce"
           echo "COBREDUCE=$RUNNER_TEMP/cobreduce/cobreduce.py" >> "$GITHUB_ENV"
       - name: Fetch and build ${{ matrix.compiler }} (main)
         run: |
           set -e
           case "${{ matrix.compiler }}" in
             gcobol)
-              echo "GCOBOL=gcobol-16" >> "$GITHUB_ENV" ;;
+              echo "GCOBOL=gcobol-16" >> "$GITHUB_ENV"
+              v=$(gcobol-16 --version | head -1)
+              echo "COMMIT=$(echo "$v" | awk '{print $4}') $(echo "$v" | grep -o 'r[0-9]*-[0-9]*-g[0-9a-f]*')" >> "$GITHUB_ENV" ;;
             cobol2rust)
               git clone --depth 1 https://github.com/cobolverse/cobol2rust "$RUNNER_TEMP/cobol2rust"
               echo "COBOL2RUST=$RUNNER_TEMP/cobol2rust/cobol2rust.py" >> "$GITHUB_ENV" ;;
@@ -81,9 +126,10 @@ jobs:
           for r in cobreduce ${{ matrix.compiler }}; do
             if [ -d "$RUNNER_TEMP/$r" ]; then
               echo "$r $(git -C "$RUNNER_TEMP/$r" rev-parse --short HEAD)"
+              [ $r = cobreduce ] || echo "COMMIT=$(git -C "$RUNNER_TEMP/$r" rev-parse --short HEAD)" >> "$GITHUB_ENV"
             fi
           done
-      - name: Compare ${{ env.SEEDS }} seeds, reduce what differs
+      - name: Compare ${{ env.SEEDS }} seeds from ${{ env.START }}, reduce what differs
         env:
           REDUCE_SECS: "600"
         run: |
@@ -96,6 +142,10 @@ jobs:
           elif [ $rc -ne 0 ]; then
             exit $rc
           fi
+      - name: Results for the board
+        run: |
+          python3 tools/nightly.py collect "cross-${{ matrix.compiler }}" --compiler "${{ matrix.compiler }}" \
+            --start "$START" --count "$SEEDS" --commit "$COMMIT"
       - name: Summary
         if: always()
         run: cat "cross-${{ matrix.compiler }}/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
@@ -106,3 +156,92 @@ jobs:
           name: cross-${{ matrix.compiler }}
           path: cross-${{ matrix.compiler }}/
           if-no-files-found: ignore
+
+  cobolc:
+    name: cobolc vs gcc -m32 (Csmith)
+    needs: plan
+    # cobolc's own toolchain: LLVM 18, GnuCOBOL 3 (see its .github/actions/toolchain)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SEEDS: ${{ needs.plan.outputs.seeds }}
+      START: ${{ needs.plan.outputs.start }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GnuCOBOL 3, LLVM 18, Csmith, creduce
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnucobol3 clang-18 llvm-18 clang-format-18 csmith libcsmith-dev gcc-multilib creduce > /dev/null
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          # creduce won't start without clang-format (its pass_indent)
+          sudo ln -sf /usr/bin/clang-format-18 /usr/local/bin/clang-format
+          for t in opt llvm-link llvm-ar llvm-nm llvm-ranlib llvm-dis; do sudo ln -sf /usr/bin/$t-18 /usr/local/bin/$t; done
+          cobc --version | head -1; clang --version | head -1; csmith --version | head -1
+      - name: Fetch and build cobolc (main)
+        run: |
+          # cobolc is a SHA-256 repository: plain git, not actions/checkout
+          git clone --depth 1 https://github.com/cobolverse/cobolc "$RUNNER_TEMP/cobolc"
+          make -C "$RUNNER_TEMP/cobolc" all
+          echo "COMMIT=$(git -C "$RUNNER_TEMP/cobolc" rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      - name: Compare ${{ env.SEEDS }} Csmith seeds from ${{ env.START }}, reduce what differs
+        env:
+          REDUCE_SECS: "900"
+          JOBS: "4"
+        run: |
+          rc=0
+          tools/cobolc-fuzz.sh "$RUNNER_TEMP/cobolc" "$SEEDS" "$START" cross-cobolc || rc=$?
+          if [ $rc -eq 1 ]; then
+            echo "::warning title=cobolc differs from gcc::$(tail -1 cross-cobolc/diff.log) (reduced programs in the job summary)"
+          elif [ $rc -ne 0 ]; then
+            exit $rc
+          fi
+      - name: Results for the board
+        run: python3 tools/nightly.py collect cross-cobolc --compiler cobolc --start "$START" --count "$SEEDS" --commit "$COMMIT"
+      - name: Summary
+        if: always()
+        run: cat cross-cobolc/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Keep the programs and reductions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-cobolc
+          path: cross-cobolc/
+          if-no-files-found: ignore
+
+  report:
+    name: Board and issues
+    needs: [plan, compare, cobolc]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cross-*
+          path: rows
+      - name: Build the board
+        run: |
+          ls rows/*/results.json
+          python3 tools/nightly.py board rows/*/results.json --out agreement.json \
+            --previous https://cobolverse.github.io/crustsmith/agreement.json \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --crustsmith-commit "$(git rev-parse --short HEAD)" | tee board.txt
+          { echo "### Compiler agreement"; echo; echo '```'; cat board.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: File issues
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_TOOL_TOKEN }}
+          FILE: ${{ needs.plan.outputs.nightly == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.file_issues) }}
+        run: |
+          if [ "$FILE" = true ] && [ -n "$GH_TOKEN" ]; then
+            python3 tools/nightly.py file agreement.json --summary "$GITHUB_STEP_SUMMARY"
+          else
+            [ "$FILE" = true ] && echo "::notice::No CROSS_TOOL_TOKEN secret: a dry run, nothing filed"
+            GH_TOKEN= python3 tools/nightly.py file agreement.json --dry-run --summary "$GITHUB_STEP_SUMMARY"
+          fi
+      # Pages.yml publishes the newest nightly "agreement" artifact from main;
+      # pushes and pull requests keep theirs as "agreement-preview".
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.nightly == 'true' && github.ref == 'refs/heads/main' && 'agreement' || 'agreement-preview' }}
+          path: agreement.json
+          retention-days: 90

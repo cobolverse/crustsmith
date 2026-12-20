@@ -294,7 +294,7 @@ matching environment variables (`COBC`, `GCOBOL`, `OUROBOL`, ...).
 `--judge prog.cbl --compiler C` runs one program instead. With `--save-sig FILE` it records the
 failure's signature (its outcome and the shape of its first differing line, digits as `9` and
 letters as `A`); with `--same-sig FILE` it exits 0 only while the program still fails that way,
-which makes it an interestingness test for [cobreduce](https://github.com/iladin/cobreduce).
+which makes it an interestingness test for [cobreduce](https://github.com/cobolverse/cobreduce).
 GnuCOBOL runs with `-debug` there, so a reduction can't drift into an out-of-range subscript.
 
 Reference: GnuCOBOL 3.2 (Ubuntu 26.04). CI runs the gcobol comparison on every push (it must stay
@@ -307,21 +307,44 @@ green) and the cobol2rust and ferrobol ones against their current `main` for inf
 | ferrobol main (03a98c3) | `--compat ferrobol` | every program compiles; **78/300 same**, and the DIFFs are mostly the four divergences in the bug table |
 | ourobol (PR 7 + PR 8) | `--compat ourobol` | **1000/1000 same** against GnuCOBOL 3.1.2 (2026-12-19), with packed and decimal items, quotients and `STRING`/`UNSTRING`/`INSPECT` in the mix; earlier, on 2026-12-18 with the narrow profile, 186/200 |
 
-### Cross-tool CI
+### Cross-tool CI, nightly, and the agreement board
 
-`.github/workflows/cross-tool.yml` runs on every push, every pull request and nightly, in an
-Ubuntu 26.04 container with **GnuCOBOL 3.2** (the reference) and **gcobol 16**. One job per
-compiler (gcobol 16, cobol2rust, ferrobol, ourobol, each at its current `main`) runs
-`tools/cross-tool.sh`: crustsmith-diff over 200 seeds, then
-[cobreduce](https://github.com/iladin/cobreduce) on the first program of each failure kind, with
-`crustsmith-diff --judge ... --same-sig` as its test. The tallies and the reduced programs go to the
-job summary, and everything to the `cross-<compiler>` artifact. A compiler that disagrees with
-GnuCOBOL gets a warning annotation rather than a red job, since each run reports where each compiler
-stands; a job goes red only when a tool fails to build or the harness breaks.
-`workflow_dispatch` takes a seed count and a first seed. Locally:
+`.github/workflows/cross-tool.yml` runs on every push, every pull request and nightly (06:17 UTC). One job
+per compiler, each at its current `main`:
+
+| Compiler | Programs | Reference | Reduced with |
+|---|---|---|---|
+| gcobol 16, cobol2rust, ferrobol, ourobol | crustsmith (`tools/cross-tool.sh`) | GnuCOBOL 3.2, Ubuntu 26.04 | [cobreduce](https://github.com/cobolverse/cobreduce), `crustsmith-diff --judge ... --same-sig` as its test |
+| [cobolc](https://github.com/cobolverse/cobolc) (C in, COBOL out) | Csmith (`tools/cobolc-fuzz.sh`, cobolc's own `tools/fuzz.sh`) | `gcc -m32 -malign-double` | creduce, natively under `-fsanitize=undefined` |
+
+The first program of each failure kind is reduced, and the tallies and reduced programs go to the job
+summary and the `cross-<compiler>` artifact. A compiler that disagrees gets a warning annotation rather
+than a red job; a job goes red only when a tool fails to build or the harness breaks. Nightly runs take
+a fresh range of seeds every day (day number × 1000 + 1, so any night can be rerun); pushes and pull
+requests run seeds 1-200.
+
+The **report** job (`tools/nightly.py`) then:
+
+- merges the rows into `agreement.json`, with 90 nights of history carried over from the live copy, and
+  Pages publishes it at `https://cobolverse.github.io/crustsmith/agreement.json`. The
+  [compiler agreement board](https://cobolverse.github.io/#agreement) on cobolverse.github.io reads it.
+- files each reduced failure as an issue in the compiler's repository, labelled `cross-tool`, with the
+  reduced program, both outcomes and how to reproduce it. The issue carries a hash of the compiler and
+  the failure's signature, so a failure already open is only linked from the board; a signature that comes
+  back after its issue was closed gets a new issue that says so. At most two new issues per repository
+  per night. gcobol's failures are listed but never filed: they go to GCC's Bugzilla by hand.
+
+Filing needs a repository secret, `CROSS_TOOL_TOKEN`: a fine-grained token with Issues read and write on
+cobolverse/cobol2rust, ferrobol, ourobol and cobolc. Without it, and on pushes and pull requests, the
+report is a dry run that lists what it would file. `workflow_dispatch` takes a seed count, a first seed
+and whether to file. Locally:
 
 ```console
-$ OUROBOL=~/ourobol COBREDUCE=~/cobreduce/cobreduce.py tools/cross-tool.sh ourobol 200 1 out/
+$ OUROBOL=~/ourobol COBREDUCE=~/cobreduce/cobreduce.py tools/cross-tool.sh ourobol 200 1 out/ourobol
+$ tools/cobolc-fuzz.sh ~/cobolc 200 1 out/cobolc
+$ for c in ourobol cobolc; do tools/nightly.py collect out/$c --compiler $c --start 1 --count 200; done
+$ tools/nightly.py board out/*/results.json --out agreement.json
+$ tools/nightly.py file agreement.json --dry-run --show
 ```
 
 **Structural differential.** `tools/difftest.py` runs crustsmith and the Python cobsmith over the same
