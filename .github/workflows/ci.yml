@@ -67,8 +67,8 @@ jobs:
         run: ./target/release/crustsmith-diff 200 1 --compilers gcobol --work diff-gcobol
       - name: Fetch and build cobol2rust and ferrobol (main)
         run: |
-          git clone --depth 1 https://github.com/iladin/cobol2rust "$RUNNER_TEMP/cobol2rust"
-          git clone --depth 1 https://github.com/iladin/ferrobol "$RUNNER_TEMP/ferrobol"
+          git clone --depth 1 https://github.com/cobolverse/cobol2rust "$RUNNER_TEMP/cobol2rust"
+          git clone --depth 1 https://github.com/cobolverse/ferrobol "$RUNNER_TEMP/ferrobol"
           # ferrobol's rust-toolchain.toml pins a Windows toolchain
           (cd "$RUNNER_TEMP/ferrobol" && RUSTUP_TOOLCHAIN=stable cargo build --release)
       - name: cobol2rust vs GnuCOBOL (100 seeds, informational)

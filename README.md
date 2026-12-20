@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/iladin/crustsmith/actions/workflows/ci.yml"><img src="https://github.com/iladin/crustsmith/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/cobolverse/crustsmith/actions/workflows/ci.yml"><img src="https://github.com/cobolverse/crustsmith/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/rust-stable-orange?logo=rust&logoColor=white" alt="Rust stable">
   <img src="https://img.shields.io/badge/verified-300%2F300-seeds-compile-+-run-brightgreen" alt="300/300 seeds verified">
   <img src="https://img.shields.io/badge/dialects-cobol85%2Fcobol2002%2Fcobol2014-blue" alt="COBOL dialects">
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://iladin.github.io/crustsmith/"><b>Try it in your browser</b></a> ·
+  <a href="https://cobolverse.github.io/crustsmith/"><b>Try it in your browser</b></a> ·
   <a href="#what-is-this">What is this?</a> ·
   <a href="#see-it-in-action">See it in action</a> ·
   <a href="#guarantees">Guarantees</a> ·
@@ -49,7 +49,7 @@ Why COBOL? Because it refuses to die — an estimated tens of billions of lines 
 in production — and yet it has almost no modern fuzzing tooling. The compilers that eat it deserve
 better than "throw random bytes at it and hope the parser crashes the same way twice."
 
-crustsmith began as a Rust rewrite of [cobsmith](https://github.com/iladin/cobsmith) (Python) and
+crustsmith began as a Rust rewrite of [cobsmith](https://github.com/cobolverse/cobsmith) (Python) and
 has since grown into a **superset** of its grammar: file I/O, `SORT`, `REDEFINES`, level-88
 condition names, `STRING`/`UNSTRING`/`INSPECT`, coverage-guided statement weighting, an
 on-failure minimizer, and multi-dialect verification.
@@ -146,7 +146,7 @@ The library (`src/lib.rs`) emits; the harness (`src/bin/fuzz.rs`) verifies. Each
 **generate → structural check → `cobc` compile → run under timeout**.
 
 The structural check and the reducer read programs with
-[cobfront](https://github.com/iladin/cobfront), the COBOL parser shared with ferrobol and cobol2rust:
+[cobfront](https://github.com/cobolverse/cobfront), the COBOL parser shared with ferrobol and cobol2rust:
 a program passes when it parses the way GnuCOBOL reads it, every name it uses is declared in its own
 program, every IF / EVALUATE / inline PERFORM / READ ends in its END-verb, and nothing divides by a
 literal zero. The reducer cuts whole sentences and statements, nested ones included, by the spans
@@ -185,7 +185,7 @@ always `PERFORM`ed `THRU` its exit, so control flow stays acyclic. A called prog
 the caller's variables it receives, and never a loop counter or subscript.
 
 The 2026-12-11 COBOL feature audit's list of forms that every studied corpus uses
-([issue #1](https://github.com/iladin/crustsmith/issues/1)) is checked by the
+([issue #1](https://github.com/cobolverse/crustsmith/issues/1)) is checked by the
 `audit_tier1_forms_are_generated` unit test. The next tier's forms that crustsmith writes so
 far (`EVALUATE TRUE`/`FALSE`, `INSPECT ... REPLACING`, `INITIALIZE`, reference modification,
 hexadecimal literals) are checked by `audit_tier2_forms_are_generated`. `--no-tier2` turns
@@ -336,7 +336,7 @@ $ python tools/difftest.py --seeds 40 \
 
 ## crustsmith vs cobsmith
 
-| | [cobsmith](https://github.com/iladin/cobsmith) (Python) | crustsmith (Rust) |
+| | [cobsmith](https://github.com/cobolverse/cobsmith) (Python) | crustsmith (Rust) |
 |---|---|---|
 | Runtime | Python 3, no dependencies | single binary, one crate (`rand`) |
 | Grammar | COBOL-85 core | **superset**: + file I/O, `SORT`, `REDEFINES`, level-88, `STRING`/`UNSTRING`, `INSPECT` |
