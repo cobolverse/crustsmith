@@ -2511,7 +2511,7 @@ fn tokenize(s: &str, with_ws: bool) -> Vec<String> {
 
 use cobfront::ast::{Cond, EvalObject, EvalSubject, Expr, LitKind, Operand, PerformKind, Program, Stmt};
 
-/// Parse a program with cobfront (https://github.com/iladin/cobfront), the
+/// Parse a program with cobfront (https://github.com/cobolverse/cobfront), the
 /// COBOL front end shared with ferrobol and cobol2rust: GnuCOBOL's grammar,
 /// with every name resolved, as cobc reads it.
 pub fn parse(text: &str) -> cobfront::Parsed {

@@ -65,15 +65,15 @@ jobs:
             gcobol)
               echo "GCOBOL=gcobol-16" >> "$GITHUB_ENV" ;;
             cobol2rust)
-              git clone --depth 1 https://github.com/iladin/cobol2rust "$RUNNER_TEMP/cobol2rust"
+              git clone --depth 1 https://github.com/cobolverse/cobol2rust "$RUNNER_TEMP/cobol2rust"
               echo "COBOL2RUST=$RUNNER_TEMP/cobol2rust/cobol2rust.py" >> "$GITHUB_ENV" ;;
             ferrobol)
-              git clone --depth 1 https://github.com/iladin/ferrobol "$RUNNER_TEMP/ferrobol"
+              git clone --depth 1 https://github.com/cobolverse/ferrobol "$RUNNER_TEMP/ferrobol"
               # ferrobol's rust-toolchain.toml pins a Windows toolchain
               (cd "$RUNNER_TEMP/ferrobol" && RUSTUP_TOOLCHAIN=stable cargo build --release)
               echo "FERROBOL=$RUNNER_TEMP/ferrobol/target/release/ferrobol" >> "$GITHUB_ENV" ;;
             ourobol)
-              git clone --depth 1 https://github.com/iladin/ourobol "$RUNNER_TEMP/ourobol"
+              git clone --depth 1 https://github.com/cobolverse/ourobol "$RUNNER_TEMP/ourobol"
               # bootstraps with gcobol 16 and checks the self-hosting fixpoint
               make -C "$RUNNER_TEMP/ourobol" GCOBOL=gcobol-16
               echo "OUROBOL=$RUNNER_TEMP/ourobol" >> "$GITHUB_ENV" ;;

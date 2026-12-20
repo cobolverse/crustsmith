@@ -24,7 +24,7 @@
     <a href="#grammar">Grammar</a>
     <a href="#bugs">Bugs found</a>
     <a href="#start">Quick start</a>
-    <a class="gh" href="https://github.com/iladin/crustsmith">GitHub</a>
+    <a class="gh" href="https://github.com/cobolverse/crustsmith">GitHub</a>
   </nav>
 </header>
 
@@ -38,7 +38,7 @@
       Every seed gets past the parser and into the parts of a compiler where the bugs live.</p>
     <div class="cta">
       <a class="btn primary" href="#playground">Generate a program</a>
-      <a class="btn" href="https://github.com/iladin/crustsmith">Source on GitHub</a>
+      <a class="btn" href="https://github.com/cobolverse/crustsmith">Source on GitHub</a>
     </div>
     <ul class="facts">
       <li><b>1000/1000</b> seeds pass the structural check in CI</li>
@@ -178,7 +178,7 @@
 <section id="grammar">
   <div class="section-head">
     <h2>Grammar surface</h2>
-    <p>A superset of <a href="https://github.com/iladin/cobsmith">cobsmith</a>'s grammar, grown to cover the forms that
+    <p>A superset of <a href="https://github.com/cobolverse/cobsmith">cobsmith</a>'s grammar, grown to cover the forms that
       every corpus in the 2026-12-11 COBOL feature audit uses. A unit test checks that each of those forms is generated.</p>
   </div>
   <div class="grammar">
@@ -214,7 +214,7 @@
       <table>
         <thead><tr><th>Profile</th><th>Leaves out</th><th>Verified</th></tr></thead>
         <tbody>
-          <tr><td><a href="https://github.com/iladin/cobol2rust"><code>cobol2rust</code></a></td>
+          <tr><td><a href="https://github.com/cobolverse/cobol2rust"><code>cobol2rust</code></a></td>
             <td><code>REDEFINES</code>, level-88, <code>SORT</code>, binary usages, group <code>OCCURS</code>, <code>CALL</code>, class names, <code>INITIALIZE</code>/ref-mod &amp; co.</td>
             <td>400/400 transpile under v0.3.0, 25/25 run</td></tr>
         </tbody>
@@ -236,7 +236,7 @@
       <div class="bug-head"><span class="tag crash">SIGSEGV</span><span class="who">GnuCOBOL 3.1.2</span></div>
       <p>After a <code>CALL</code> to an <code>IS INITIAL</code> program in the same source file, the caller's next
         <code>COMPUTE</code> crashes. Splitting the programs into two files works.</p>
-      <a href="https://github.com/iladin/crustsmith/blob/main/tools/repro/initial-compute.cbl">tools/repro/initial-compute.cbl</a>
+      <a href="https://github.com/cobolverse/crustsmith/blob/main/tools/repro/initial-compute.cbl">tools/repro/initial-compute.cbl</a>
     </article>
   </div>
 </section>
@@ -245,13 +245,13 @@
   <div class="section-head">
     <h2>Quick start</h2>
     <p>One crate, one dependency (<code>rand</code>, default features off). Prebuilt Linux, Windows and macOS binaries
-      are attached to <a href="https://github.com/iladin/crustsmith/releases">tagged releases</a>.</p>
+      are attached to <a href="https://github.com/cobolverse/crustsmith/releases">tagged releases</a>.</p>
   </div>
   <div class="two">
     <div class="term">
       <div class="term-bar"><i></i><i></i><i></i><span>build and generate</span></div>
 <pre><span class="c"># build</span>
-<span class="p">$</span> git clone https://github.com/iladin/crustsmith
+<span class="p">$</span> git clone https://github.com/cobolverse/crustsmith
 <span class="p">$</span> cd crustsmith &amp;&amp; cargo build --release
 
 <span class="c"># one program, structurally validated</span>
@@ -282,17 +282,17 @@
     <p>crustsmith generates the programs. These tools consume them.</p>
   </div>
   <div class="cards family">
-    <a class="card-link" href="https://github.com/iladin/cobsmith"><h3>cobsmith</h3><p>The Python original. crustsmith is a Rust rewrite and superset (seeds are per tool).</p></a>
-    <a class="card-link" href="https://github.com/iladin/cobol2rust"><h3>cobol2rust</h3><p>COBOL-to-Rust transpiler. <code>--compat cobol2rust</code> fuzzes it.</p></a>
-    <a class="card-link" href="https://github.com/iladin/ferrobol"><h3>ferrobol</h3><p>A COBOL compiler written in Rust.</p></a>
-    <a class="card-link" href="https://github.com/iladin/cobolc"><h3>cobolc</h3><p>A C compiler written in COBOL. It runs DOOM.</p></a>
+    <a class="card-link" href="https://github.com/cobolverse/cobsmith"><h3>cobsmith</h3><p>The Python original. crustsmith is a Rust rewrite and superset (seeds are per tool).</p></a>
+    <a class="card-link" href="https://github.com/cobolverse/cobol2rust"><h3>cobol2rust</h3><p>COBOL-to-Rust transpiler. <code>--compat cobol2rust</code> fuzzes it.</p></a>
+    <a class="card-link" href="https://github.com/cobolverse/ferrobol"><h3>ferrobol</h3><p>A COBOL compiler written in Rust.</p></a>
+    <a class="card-link" href="https://github.com/cobolverse/cobolc"><h3>cobolc</h3><p>A C compiler written in COBOL. It runs DOOM.</p></a>
     <a class="card-link" href="https://iladin.github.io/Awesome-COBOL/"><h3>Awesome COBOL</h3><p>A curated list of COBOL compilers, tools and learning resources.</p></a>
   </div>
 </section>
 </main>
 
 <footer>
-  <p>crustsmith is MIT licensed. <a href="https://github.com/iladin/crustsmith">github.com/iladin/crustsmith</a></p>
+  <p>crustsmith is MIT licensed. <a href="https://github.com/cobolverse/crustsmith">github.com/cobolverse/crustsmith</a></p>
   <p class="small">The playground runs <code>crustsmith.wasm</code>, built from this commit's source by the site's workflow.</p>
 </footer>
 
