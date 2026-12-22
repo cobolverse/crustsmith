@@ -3,7 +3,7 @@
  "generated": "2026-12-22T06:36:27+00:00",
  "date": "2026-12-22",
  "run": null,
- "generator": "crustsmith main",
+ "generator": "crustsmith#17, run by hand",
  "kind": "levels",
  "compilers": [
   {
@@ -64,7 +64,7 @@
    "commit": null,
    "seeds": [
     5001,
-    5050
+    5040
    ],
    "counts": {
     "same": 39,
@@ -129,7 +129,7 @@
    "commit": null,
    "seeds": [
     5001,
-    5050
+    5020
    ],
    "counts": {
     "same": 20
@@ -177,7 +177,7 @@
    "commit": null,
    "seeds": [
     5001,
-    5050
+    5300
    ],
    "counts": {
     "same": 300
@@ -191,7 +191,7 @@
    "agreement": 1.0,
    "failures": [],
    "knob": "ferrobol -O0, -O1 (its bytecode optimizer)",
-   "note": "",
+   "note": "nothing (with the -O0 switch from ferrobol#32)",
    "levels": {
     "O1": {
      "programs": 300,
@@ -210,7 +210,7 @@
    "commit": null,
    "seeds": [
     5001,
-    5050
+    5040
    ],
    "counts": {
     "same": 40
