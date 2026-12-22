@@ -1,0 +1,351 @@
+{
+ "schema": 1,
+ "generated": "2026-12-22T06:36:27+00:00",
+ "date": "2026-12-22",
+ "run": null,
+ "generator": "crustsmith main",
+ "kind": "levels",
+ "compilers": [
+  {
+   "name": "gnucobol",
+   "label": "GnuCOBOL 3.2",
+   "repo": null,
+   "fuzzer": "crustsmith",
+   "reference": "itself at -O0",
+   "subset": false,
+   "commit": null,
+   "seeds": [
+    5001,
+    5050
+   ],
+   "counts": {
+    "same": 50
+   },
+   "programs": 50,
+   "agree": 50,
+   "wrong": 0,
+   "rejected": 0,
+   "timeout": 0,
+   "skipped": 0,
+   "agreement": 1.0,
+   "failures": [],
+   "knob": "cobc -O0, -O, -O2, -O3, -Os",
+   "note": "",
+   "levels": {
+    "O1": {
+     "programs": 50,
+     "same": 50,
+     "differ": 0
+    },
+    "O2": {
+     "programs": 50,
+     "same": 50,
+     "differ": 0
+    },
+    "O3": {
+     "programs": 50,
+     "same": 50,
+     "differ": 0
+    },
+    "Os": {
+     "programs": 50,
+     "same": 50,
+     "differ": 0
+    }
+   }
+  },
+  {
+   "name": "gcobol",
+   "label": "gcobol 16",
+   "repo": null,
+   "fuzzer": "crustsmith",
+   "reference": "itself at -O0",
+   "subset": false,
+   "commit": null,
+   "seeds": [
+    5001,
+    5050
+   ],
+   "counts": {
+    "same": 39,
+    "REJECT": 1
+   },
+   "programs": 40,
+   "agree": 39,
+   "wrong": 0,
+   "rejected": 1,
+   "timeout": 0,
+   "skipped": 0,
+   "agreement": 0.975,
+   "failures": [
+    {
+     "seed": 5009,
+     "kind": "REJECT",
+     "signature": "REJECT A A A: A A A A A A. [O0 vs O0; GnuCOBOL -debug: clean]",
+     "key": "00d6e24aff24fcc1",
+     "detail": "REJECT internal compiler error: Attempting an assignment of differing types. |    53 |             MULTIPLY WS-NUM-PZM57 BY WS-NUM-PZM57.",
+     "lines": 196,
+     "reduced_lines": null,
+     "reduced": null,
+     "reduced_outcome": null,
+     "reduction_note": "",
+     "reference_out": "BALANCE\n961125.6\nFIELD+004\n",
+     "compiler_out": null,
+     "issue": null
+    }
+   ],
+   "knob": "gcobol -O0 to -O3, -Os",
+   "note": "",
+   "levels": {
+    "O1": {
+     "programs": 39,
+     "same": 39,
+     "differ": 0
+    },
+    "O2": {
+     "programs": 39,
+     "same": 39,
+     "differ": 0
+    },
+    "O3": {
+     "programs": 39,
+     "same": 39,
+     "differ": 0
+    },
+    "Os": {
+     "programs": 39,
+     "same": 39,
+     "differ": 0
+    }
+   }
+  },
+  {
+   "name": "cobol2rust",
+   "label": "cobol2rust",
+   "repo": "cobolverse/cobol2rust",
+   "fuzzer": "crustsmith",
+   "reference": "itself at -O0",
+   "subset": true,
+   "commit": null,
+   "seeds": [
+    5001,
+    5050
+   ],
+   "counts": {
+    "same": 20
+   },
+   "programs": 20,
+   "agree": 20,
+   "wrong": 0,
+   "rejected": 0,
+   "timeout": 0,
+   "skipped": 0,
+   "agreement": 1.0,
+   "failures": [],
+   "knob": "rustc opt-level 0 to 3, s, on the generated Rust",
+   "note": "",
+   "levels": {
+    "O1": {
+     "programs": 20,
+     "same": 20,
+     "differ": 0
+    },
+    "O2": {
+     "programs": 20,
+     "same": 20,
+     "differ": 0
+    },
+    "O3": {
+     "programs": 20,
+     "same": 20,
+     "differ": 0
+    },
+    "Os": {
+     "programs": 20,
+     "same": 20,
+     "differ": 0
+    }
+   }
+  },
+  {
+   "name": "ferrobol",
+   "label": "ferrobol",
+   "repo": "cobolverse/ferrobol",
+   "fuzzer": "crustsmith",
+   "reference": "itself at -O0",
+   "subset": true,
+   "commit": null,
+   "seeds": [
+    5001,
+    5050
+   ],
+   "counts": {
+    "same": 300
+   },
+   "programs": 300,
+   "agree": 300,
+   "wrong": 0,
+   "rejected": 0,
+   "timeout": 0,
+   "skipped": 0,
+   "agreement": 1.0,
+   "failures": [],
+   "knob": "ferrobol -O0, -O1 (its bytecode optimizer)",
+   "note": "",
+   "levels": {
+    "O1": {
+     "programs": 300,
+     "same": 300,
+     "differ": 0
+    }
+   }
+  },
+  {
+   "name": "ourobol",
+   "label": "ourobol",
+   "repo": "cobolverse/ourobol",
+   "fuzzer": "crustsmith",
+   "reference": "itself at -O0",
+   "subset": true,
+   "commit": null,
+   "seeds": [
+    5001,
+    5050
+   ],
+   "counts": {
+    "same": 40
+   },
+   "programs": 40,
+   "agree": 40,
+   "wrong": 0,
+   "rejected": 0,
+   "timeout": 0,
+   "skipped": 0,
+   "agreement": 1.0,
+   "failures": [],
+   "knob": "cc -O0 to -O3, -Os, on the generated C",
+   "note": "",
+   "levels": {
+    "O1": {
+     "programs": 40,
+     "same": 40,
+     "differ": 0
+    },
+    "O2": {
+     "programs": 40,
+     "same": 40,
+     "differ": 0
+    },
+    "O3": {
+     "programs": 40,
+     "same": 40,
+     "differ": 0
+    },
+    "Os": {
+     "programs": 40,
+     "same": 40,
+     "differ": 0
+    }
+   }
+  },
+  {
+   "name": "cobolc",
+   "label": "cobolc",
+   "repo": "cobolverse/cobolc",
+   "fuzzer": "Csmith",
+   "reference": "itself at -O0",
+   "subset": false,
+   "commit": null,
+   "seeds": [
+    101,
+    112
+   ],
+   "counts": {
+    "OK": 11,
+    "SKIP": 1
+   },
+   "programs": 11,
+   "agree": 11,
+   "wrong": 0,
+   "rejected": 0,
+   "timeout": 0,
+   "skipped": 1,
+   "agreement": 1.0,
+   "failures": [],
+   "knob": "clang -O0 to -O3, -Os, ahead of cobolc",
+   "note": null,
+   "levels": {
+    "O1": {
+     "programs": 11,
+     "same": 11,
+     "differ": 0
+    },
+    "O2": {
+     "programs": 11,
+     "same": 11,
+     "differ": 0
+    },
+    "O3": {
+     "programs": 11,
+     "same": 11,
+     "differ": 0
+    },
+    "Os": {
+     "programs": 11,
+     "same": 11,
+     "differ": 0
+    }
+   }
+  }
+ ],
+ "history": [
+  {
+   "date": "2026-12-22",
+   "run": null,
+   "compilers": {
+    "gnucobol": {
+     "programs": 50,
+     "agree": 50,
+     "wrong": 0,
+     "rejected": 0,
+     "agreement": 1.0
+    },
+    "gcobol": {
+     "programs": 40,
+     "agree": 39,
+     "wrong": 0,
+     "rejected": 1,
+     "agreement": 0.975
+    },
+    "cobol2rust": {
+     "programs": 20,
+     "agree": 20,
+     "wrong": 0,
+     "rejected": 0,
+     "agreement": 1.0
+    },
+    "ferrobol": {
+     "programs": 300,
+     "agree": 300,
+     "wrong": 0,
+     "rejected": 0,
+     "agreement": 1.0
+    },
+    "ourobol": {
+     "programs": 40,
+     "agree": 40,
+     "wrong": 0,
+     "rejected": 0,
+     "agreement": 1.0
+    },
+    "cobolc": {
+     "programs": 11,
+     "agree": 11,
+     "wrong": 0,
+     "rejected": 0,
+     "agreement": 1.0
+    }
+   }
+  }
+ ]
+}

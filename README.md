@@ -216,6 +216,7 @@ leaves those forms out of each compiler's profile unless it gets `--known-bugs`:
 | gcobol 15.2 | wrong result: subtracting a product with a compound factor (`B - X * Y * Z`, `(A + B) * C - D`) gives 0 or 1 and misses the size error | [`gcobol-product-subtraction.cbl`](tools/repro/gcobol-product-subtraction.cbl) |
 | gcobol 15.2 | `DIVIDE ... REMAINDER` with a negative dividend takes `ON SIZE ERROR` and stores remainder 0 | [`gcobol-remainder-negative.cbl`](tools/repro/gcobol-remainder-negative.cbl) |
 | gcobol 15.2 and 16 | wrong result: `MOVE A(off:) TO B`, with `B` as long as `A`, moves `LENGTH OF A` characters from the offset, so `B` ends with bytes from past the end of `A` | [`gcobol-refmod-tail.cbl`](tools/repro/gcobol-refmod-tail.cbl) |
+| gcobol 16 | internal compiler error in `MULTIPLY A BY B` when `A` is a signed binary item, at every optimization level (not gated: only `--levels` writes binary items) | [`gcobol-multiply-signed-binary.cbl`](tools/repro/gcobol-multiply-signed-binary.cbl) |
 | gcobol 15.2 | SIGSEGV in `DIVIDE ... REMAINDER` into a `LINKAGE SECTION` item | [`gcobol-remainder-linkage.cbl`](tools/repro/gcobol-remainder-linkage.cbl) |
 | gcobol 15.2 | rejects the class condition `x IS NOT class-name` (`x NOT class-name` compiles) | [`gcobol-is-not-class.cbl`](tools/repro/gcobol-is-not-class.cbl) |
 | cobol2rust v0.3.0 | `STRING` space-fills the rest of the receiver (it must leave it alone). Not gated | [`cobol2rust-string-pads.cbl`](tools/repro/cobol2rust-string-pads.cbl) |
@@ -347,6 +348,38 @@ $ tools/nightly.py board out/*/results.json --out agreement.json
 $ tools/nightly.py file agreement.json --dry-run --show
 ```
 
+### Each compiler against itself: optimization levels
+
+`crustsmith-diff --levels all` needs no reference compiler. It builds each program at every optimization level
+the compiler has, runs them all, and compares each with `-O0`. An optimizer may not change what a program
+prints, so any difference is a bug: a level miscompiles, or the generated code has undefined behaviour that
+`-O0` forgives.
+
+```console
+$ target/release/crustsmith-diff 300 1 --compilers gnucobol,gcobol --levels all
+$ target/release/crustsmith-diff 300 1 --compilers ourobol --levels O0,O2     # the first is the baseline
+$ LEVELS=all tools/cross-tool.sh gcobol 300 1 out/gcobol                      # and reduce what differs
+$ tools/cobolc-levels.sh ~/cobolc 100 1 out/cobolc
+```
+
+| Compiler | What the level changes |
+|---|---|
+| gnucobol | `cobc -O0`, `-O`, `-O2`, `-O3`, `-Os` |
+| gcobol | `gcobol -O0` to `-O3`, `-Os` |
+| cobol2rust | `rustc`'s `opt-level` 0 to 3 and `s`; 0 also turns on overflow checks |
+| ferrobol | `-O0` and `-O1`, its bytecode optimizer (needs a ferrobol with the switch; exit status 3 without) |
+| ourobol | `cc -O0` to `-O3`, `-Os`, on the C it writes |
+| cobolc | `clang -O0` to `-O3`, `-Os`, which decides the LLVM IR cobolc has to translate (Csmith programs) |
+
+`DIFF` is other output, `CRASH` means only some levels ran to the end, and `BROKEN` that only some compile. A
+program every level refuses is a `REJECT`, still a bug for the full compilers, and one that fails alike everywhere is
+a `skip`. Even seeds stay within what the standard defines. Odd seeds add the implementation-defined forms the
+comparison with GnuCOBOL has to leave out, such as overflow, binary items and invalid numeric data.
+
+`.github/workflows/opt-levels.yml` runs this nightly (07:17 UTC) on 300 fresh seeds per compiler and reports the way
+the cross-tool run does. The table is on [the site](https://cobolverse.github.io/crustsmith/#levels), from
+`optlevels.json`.
+
 **Structural differential.** `tools/difftest.py` runs crustsmith and the Python cobsmith over the same
 seed range and compares aggregate structure (statement mix, block depth, paragraph count). Since
 crustsmith is a superset, it checks that cobsmith's *core* verbs are still covered and that block
@@ -416,9 +449,10 @@ crustsmith/
 │   ├── exec.rs         # run a process with a timeout
 │   ├── reduce.rs       # statement-level reducer shared by the harnesses
 │   ├── bin/fuzz.rs     # crustsmith-fuzz: GnuCOBOL harness + minimizer
-│   └── bin/diff.rs     # crustsmith-diff: gcobol / cobol2rust / ferrobol / ourobol vs GnuCOBOL
+│   └── bin/diff.rs     # crustsmith-diff: gcobol / cobol2rust / ferrobol / ourobol vs GnuCOBOL, or each vs itself
 ├── tools/
 │   ├── cross-tool.sh   # crustsmith-diff for one compiler, then cobreduce on each failure
+│   ├── cobolc-levels.sh # cobolc vs itself across clang's levels, Csmith programs
 │   ├── difftest.py     # differential structural comparison vs cobsmith
 │   └── repro/          # reproducers for compiler bugs crustsmith found
 ├── examples/
@@ -427,6 +461,7 @@ crustsmith/
 └── .github/workflows/
     ├── ci.yml          # build + unit tests + 1000-seed check + GnuCOBOL fuzz + diff
     ├── cross-tool.yml  # every compiler vs GnuCOBOL 3.2 on Ubuntu 26.04, cobreduce on failures
+    ├── opt-levels.yml  # every compiler vs itself at -O0 ... -Os, nightly
     └── release.yml     # tagged releases: linux/windows/macos binaries
 ```
 

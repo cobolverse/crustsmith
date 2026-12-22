@@ -22,6 +22,7 @@
     <a href="#guarantees">Guarantees</a>
     <a href="#coverage">Coverage</a>
     <a href="#grammar">Grammar</a>
+    <a href="#levels">Optimizers</a>
     <a href="#bugs">Bugs found</a>
     <a href="#start">Quick start</a>
     <a class="gh" href="https://github.com/cobolverse/crustsmith">GitHub</a>
@@ -225,6 +226,19 @@
   </div>
 </section>
 
+<section id="levels">
+  <div class="section-head">
+    <h2>Each compiler against itself</h2>
+    <p>An optimizer may make a program faster, never different. So every night each compiler builds the same
+      random programs at every optimization level it has, and whatever a level prints differently from
+      <code>-O0</code> is a bug. No second compiler has to be right.</p>
+  </div>
+  <div class="table-wrap" id="levels-table" aria-live="polite"><p class="small">Loading the last run.</p></div>
+  <p class="note" id="levels-meta"></p>
+  <p class="note">Half the COBOL programs use only what the COBOL standard defines. The other half also overflow fields,
+    use binary items and read text as numbers: two compilers may differ there, but one compiler still has to agree with itself.</p>
+</section>
+
 <section id="bugs">
   <div class="section-head">
     <h2>Bugs it found</h2>
@@ -237,6 +251,12 @@
       <p>After a <code>CALL</code> to an <code>IS INITIAL</code> program in the same source file, the caller's next
         <code>COMPUTE</code> crashes. Splitting the programs into two files works.</p>
       <a href="https://github.com/cobolverse/crustsmith/blob/main/tools/repro/initial-compute.cbl">tools/repro/initial-compute.cbl</a>
+    </article>
+    <article class="bug">
+      <div class="bug-head"><span class="tag crash">Compiler crash</span><span class="who">gcobol 16</span></div>
+      <p><code>MULTIPLY A BY B</code> stops the compiler with an internal error when <code>A</code> is a signed
+        binary item, at every optimization level. <code>COMPUTE B = A * B</code> works.</p>
+      <a href="https://github.com/cobolverse/crustsmith/blob/main/tools/repro/gcobol-multiply-signed-binary.cbl">tools/repro/gcobol-multiply-signed-binary.cbl</a>
     </article>
   </div>
 </section>
@@ -297,5 +317,6 @@
 </footer>
 
 <script src="app.js" type="module"></script>
+<script src="levels.js" type="module"></script>
 </body>
 </html>
