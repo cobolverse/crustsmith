@@ -1,0 +1,229 @@
+name: Optimization levels
+
+# Each compiler against itself: the same random program at -O0, -O1, -O2, -O3
+# and -Os has to do the same thing. Nightly, and no reference compiler needed.
+#   GnuCOBOL 3.2, gcobol 16, cobol2rust (rustc's level), ferrobol, ourobol
+#   (cc's level): crustsmith programs, tools/cross-tool.sh with LEVELS=all
+#   cobolc (clang's level, ahead of it): Csmith programs, tools/cobolc-levels.sh
+#
+# Reports like cross-tool.yml: the first program of each failure kind is
+# reduced, a difference is a warning and not a red job, and the report job
+# merges the rows into optlevels.json (the table on
+# https://cobolverse.github.io/crustsmith/#levels, published by pages.yml) and,
+# on nightly runs with the CROSS_TOOL_TOKEN secret, files each reduced failure
+# in the compiler's repository, once. GnuCOBOL's and gcobol's are only listed.
+#
+# Nightly seeds are 1000 per day since 1970, plus 501, so they are not the ones
+# cross-tool.yml takes; pushes and pull requests run seeds 1-60.
+# Locally: LEVELS=all tools/cross-tool.sh COMPILER N START OUT
+#          tools/cobolc-levels.sh COBOLC N START OUT
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Number of seeds per compiler
+        default: "300"
+      start:
+        description: First seed (empty for tonight's fresh seeds)
+        default: ""
+      file_issues:
+        description: File issues for what it finds
+        type: boolean
+        default: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      seeds: ${{ steps.p.outputs.seeds }}
+      start: ${{ steps.p.outputs.start }}
+      nightly: ${{ steps.p.outputs.nightly }}
+    steps:
+      - id: p
+        env:
+          EVENT: ${{ github.event_name }}
+          SEEDS: ${{ inputs.seeds }}
+          START: ${{ inputs.start }}
+        run: |
+          nightly=false seeds=60 start=1
+          if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; then
+            nightly=true
+            seeds=${SEEDS:-300}
+            start=${START:-$(( $(date -u +%s) / 86400 * 1000 + 501 ))}
+          fi
+          echo "seeds=$seeds start=$start nightly=$nightly" | tee /dev/stderr | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+
+  levels:
+    name: ${{ matrix.compiler }} vs itself
+    needs: plan
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gnucobol, gcobol, cobol2rust, ferrobol, ourobol]
+    env:
+      COMPILER: ${{ matrix.compiler }}
+      SEEDS: ${{ needs.plan.outputs.seeds }}
+      START: ${{ needs.plan.outputs.start }}
+    steps:
+      - name: Install GnuCOBOL 3.2, gcobol 16, cc, Python
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            gnucobol3 gcobol-16 gcc make libc6-dev python3 git curl ca-certificates
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build crustsmith
+        run: cargo build --release --locked
+      - name: Fetch cobreduce and ${{ matrix.compiler }} (main)
+        run: |
+          set -e
+          git clone -q --depth 1 https://github.com/cobolverse/cobreduce "$RUNNER_TEMP/cobreduce"
+          echo "COBREDUCE=$RUNNER_TEMP/cobreduce/cobreduce.py" >> "$GITHUB_ENV"
+          dir="$RUNNER_TEMP/$COMPILER"
+          case "$COMPILER" in
+            gnucobol) commit=$(cobc --version | head -1) ;;
+            gcobol)
+              commit=$(gcobol-16 --version | head -1 | grep -o 'r[0-9]*-[0-9]*-g[0-9a-f]*')
+              echo "GCOBOL=gcobol-16" >> "$GITHUB_ENV" ;;
+            *)
+              git clone -q --depth 1 "https://github.com/cobolverse/$COMPILER" "$dir"
+              commit=$(git -C "$dir" rev-parse --short HEAD) ;;
+          esac
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+          case "$COMPILER" in
+            cobol2rust) echo "COBOL2RUST=$dir/cobol2rust.py" >> "$GITHUB_ENV" ;;
+            ferrobol)
+              # its rust-toolchain.toml pins a Windows toolchain
+              (cd "$dir" && RUSTUP_TOOLCHAIN=stable cargo build --release)
+              echo "FERROBOL=$dir/target/release/ferrobol" >> "$GITHUB_ENV" ;;
+            ourobol)
+              make -C "$dir" GCOBOL=gcobol-16
+              echo "OUROBOL=$dir" >> "$GITHUB_ENV" ;;
+          esac
+      - name: Compare the levels, reduce what differs
+        env:
+          LEVELS: all
+          REDUCE_SECS: "600"
+        run: |
+          rc=0
+          tools/cross-tool.sh "$COMPILER" "$SEEDS" "$START" "levels-$COMPILER" || rc=$?
+          case $rc in
+            0) ;;
+            1) tally=$(grep -E "^  $COMPILER " "levels-$COMPILER/diff.log" | sed 's/^ *//')
+               echo "::warning title=$COMPILER across optimization levels::$tally (reduced programs in the job summary)" ;;
+            3) echo "NOTE=no optimizer switch on its main yet" >> "$GITHUB_ENV"
+               echo "::notice::$COMPILER has no optimizer switch on its main yet" ;;
+            *) exit $rc ;;
+          esac
+      - name: Results for the table
+        run: |
+          python3 tools/nightly.py collect "levels-$COMPILER" --levels --note "$NOTE" --compiler "$COMPILER" \
+            --start "$START" --count "$SEEDS" --commit "$COMMIT"
+      - name: Summary
+        if: always()
+        run: cat "levels-$COMPILER/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: levels-${{ matrix.compiler }}
+          path: levels-${{ matrix.compiler }}/
+          if-no-files-found: ignore
+
+  cobolc:
+    name: cobolc vs itself (Csmith)
+    needs: plan
+    # cobolc's own toolchain, as in cross-tool.yml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SEEDS: ${{ needs.plan.outputs.seeds }}
+      START: ${{ needs.plan.outputs.start }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GnuCOBOL 3, LLVM 18, Csmith, creduce
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnucobol3 clang-18 llvm-18 clang-format-18 csmith libcsmith-dev gcc-multilib creduce > /dev/null
+          for t in clang clang-format opt llvm-link llvm-ar llvm-nm llvm-ranlib llvm-dis; do
+            sudo ln -sf /usr/bin/$t-18 /usr/local/bin/$t
+          done
+      - name: Fetch and build cobolc (main)
+        run: |
+          # cobolc is a SHA-256 repository: plain git, not actions/checkout
+          git clone --depth 1 https://github.com/cobolverse/cobolc "$RUNNER_TEMP/cobolc"
+          make -C "$RUNNER_TEMP/cobolc" all
+          echo "COMMIT=$(git -C "$RUNNER_TEMP/cobolc" rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      - name: Compare the levels, reduce what differs
+        env:
+          REDUCE_SECS: "900"
+        run: |
+          rc=0
+          tools/cobolc-levels.sh "$RUNNER_TEMP/cobolc" "$SEEDS" "$START" levels-cobolc || rc=$?
+          if [ $rc -eq 1 ]; then
+            echo "::warning title=cobolc across optimization levels::a program changed with clang's level (reduced in the job summary)"
+          elif [ $rc -ne 0 ]; then
+            exit $rc
+          fi
+      - name: Results for the table
+        run: python3 tools/nightly.py collect levels-cobolc --levels --compiler cobolc --start "$START" --count "$SEEDS" --commit "$COMMIT"
+      - name: Summary
+        if: always()
+        run: cat levels-cobolc/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: levels-cobolc
+          path: levels-cobolc/
+          if-no-files-found: ignore
+
+  report:
+    name: Table and issues
+    needs: [plan, levels, cobolc]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: levels-*
+          path: rows
+      - name: Build the table
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/nightly.py board rows/*/results.json --levels --out optlevels.json \
+            --previous https://cobolverse.github.io/crustsmith/optlevels.json \
+            --run-url "$RUN_URL" --crustsmith-commit "$(git rev-parse --short HEAD)" | tee board.txt
+          { echo "### Each compiler against itself"; echo; echo '```'; cat board.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: File issues
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_TOOL_TOKEN }}
+          FILE: ${{ needs.plan.outputs.nightly == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.file_issues) }}
+        run: |
+          if [ "$FILE" = true ] && [ -n "$GH_TOKEN" ]; then
+            python3 tools/nightly.py file optlevels.json --summary "$GITHUB_STEP_SUMMARY"
+          else
+            [ "$FILE" = true ] && echo "::notice::No CROSS_TOOL_TOKEN secret: a dry run, nothing filed"
+            GH_TOKEN= python3 tools/nightly.py file optlevels.json --dry-run --summary "$GITHUB_STEP_SUMMARY"
+          fi
+      # pages.yml publishes the newest "optlevels" artifact, nightly runs on main only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.nightly == 'true' && github.ref == 'refs/heads/main' && 'optlevels' || 'optlevels-preview' }}
+          path: optlevels.json
+          retention-days: 90

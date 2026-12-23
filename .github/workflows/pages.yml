@@ -4,7 +4,9 @@ name: Pages
 # compiled from this commit. Pull requests build it; main deploys it.
 # It also serves agreement.json, the compiler agreement board's data, from the
 # newest nightly Cross-tool run on main (the board itself is on
-# https://cobolverse.github.io/#agreement, which reads /crustsmith/agreement.json).
+# https://cobolverse.github.io/#agreement, which reads /crustsmith/agreement.json),
+# and optlevels.json, the page's own optimization-level table, from the newest
+# nightly run of opt-levels.yml (until there is one, site/optlevels.json).
 # Settings > Pages > Source must be "GitHub Actions".
 
 on:
@@ -14,7 +16,7 @@ on:
     paths: ["site/**", "src/lib.rs", "assets/**", "Cargo.toml", ".github/workflows/pages.yml"]
   workflow_dispatch:
   workflow_run:
-    workflows: [Cross-tool]
+    workflows: [Cross-tool, Optimization levels]
     types: [completed]
     branches: [main]
 
@@ -57,6 +59,19 @@ jobs:
           unzip -o -q agreement.zip agreement.json -d _site
           python3 -m json.tool _site/agreement.json > /dev/null
           python3 -c "import json; d = json.load(open('_site/agreement.json')); print(d['date'], [(r['name'], r['agree'], r['programs']) for r in d['compilers']])"
+      - name: The newest nightly optimization-level run (optlevels.json)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=optlevels&per_page=20" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")][0].archive_download_url // empty')
+          if [ -n "$url" ]; then
+            gh api "$url" > optlevels.zip
+            unzip -o -q optlevels.zip optlevels.json -d _site
+          else
+            echo "::notice::No nightly optlevels artifact yet; the page shows the checked-in run"
+          fi
+          python3 -c "import json; d = json.load(open('_site/optlevels.json')); print(d['date'], [(r['name'], r['agree'], r['programs']) for r in d['compilers']])"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

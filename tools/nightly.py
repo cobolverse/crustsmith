@@ -21,6 +21,11 @@
       by hand, so they are never filed here. Needs $GH_TOKEN with issues:write
       on the target repositories; writes the issue links back into the board.
 
+collect --levels and board --levels do the same for the optimization-level run
+(.github/workflows/opt-levels.yml), where each compiler is compared with itself
+at -O0: the counts are also kept per level, and the board is optlevels.json,
+which crustsmith's own site shows.
+
 Shell glue for crustsmith's workflow; the generator itself stays in Rust.
 """
 import argparse
@@ -36,6 +41,14 @@ from pathlib import Path
 
 # Who owns each compiler, and how its row is produced.
 COMPILERS = {
+    "gnucobol": {  # the reference in the cross-tool run; only --levels tests it
+        "label": "GnuCOBOL 3.2",
+        "repo": None,  # not ours: its tracker is on SourceForge
+        "home": "https://gnucobol.sourceforge.io/",
+        "fuzzer": "crustsmith",
+        "reference": None,
+        "subset": False,
+    },
     "gcobol": {
         "label": "gcobol 16",
         "repo": None,  # GCC Bugzilla: Daniel files these himself
@@ -81,6 +94,16 @@ REJECT = {"REJECT", "CFAIL"}  # refused the program (a gap, for a subset compile
 TIMEOUT = {"TIMEOUT"}
 SKIP = {"skip", "SKIP"}  # the reference itself couldn't run it
 
+# what "level" means for each compiler in the optimization-level run
+LEVEL_KNOB = {
+    "gnucobol": "cobc -O0, -O, -O2, -O3, -Os",
+    "gcobol": "gcobol -O0 to -O3, -Os",
+    "cobol2rust": "rustc opt-level 0 to 3, s, on the generated Rust",
+    "ferrobol": "ferrobol -O0, -O1 (its bytecode optimizer)",
+    "ourobol": "cc -O0 to -O3, -Os, on the generated C",
+    "cobolc": "clang -O0 to -O3, -Os, ahead of cobolc",
+}
+
 HISTORY_NIGHTS = 90
 LABEL = "cross-tool"
 MARKER = re.compile(r"<!-- cross-tool-sig: ([0-9a-f]{16}) -->")
@@ -108,6 +131,7 @@ def sig_key(compiler, sig):
 
 TALLY = re.compile(r"^\s+(\w+)\s+(\d+ \w+(?:, \d+ \w+)*)\s*$")
 SEED_LINE = re.compile(r"^seed (\d+) (\w+): (\w+) ?(.*)$")  # crustsmith-diff
+LEVEL_LINE = re.compile(r"^\s+(O[0-3s]) vs O0: (.*)$")  # --levels, both harnesses
 FUZZ_LINE = re.compile(r"^([A-Z]+) (\d+) ?(.*)$")  # cobolc's fuzz.sh
 
 
@@ -132,6 +156,16 @@ def parse_log(text, compiler):
             if k not in AGREE | SKIP:
                 details[seed] = (k, m.group(3))
     return counts, details
+
+
+def parse_levels(text):
+    """Per level, how many programs did what: {"O2": {"same": 199, "DIFF": 1}}."""
+    out = {}
+    for ln in text.splitlines():
+        m = LEVEL_LINE.match(ln)
+        if m:
+            out[m.group(1)] = {k: int(v) for v, k in (p.split(" ", 1) for p in m.group(2).split(", ") if p)}
+    return out
 
 
 def collect(args):
@@ -176,6 +210,9 @@ def collect(args):
         "counts": counts,
         "failures": failures,
     }
+    if args.levels:
+        res["levels"] = parse_levels(log)
+        res["note"] = args.note
     (out / "results.json").write_text(json.dumps(res, indent=1) + "\n")
     print(f"{args.compiler}: {counts}, {len(failures)} kept failure(s)")
 
@@ -198,6 +235,13 @@ def summarize(counts):
         "skipped": skipped,
         "agreement": round(agree / ran, 4) if ran else None,
     }
+
+
+def level_cell(counts):
+    """One level against -O0. A program no level compiles was never compared."""
+    ran = sum(v for k, v in counts.items() if k not in SKIP | {"REJECT"})
+    same = counts.get("same", 0)
+    return {"programs": ran, "same": same, "differ": ran - same}
 
 
 def load_previous(src):
@@ -235,6 +279,11 @@ def board(args):
             **summarize(res["counts"]),
             "failures": [],
         }
+        if args.levels:
+            row["reference"] = "itself at -O0"
+            row["knob"] = LEVEL_KNOB[name]
+            row["note"] = res.get("note")
+            row["levels"] = {k: level_cell(v) for k, v in res["levels"].items()}
         # issue links found on earlier nights stay attached to their signature
         known = {x["key"]: x.get("issue") for x in old_rows.get(name, {}).get("failures", [])}
         for x in res["failures"]:
@@ -258,6 +307,7 @@ def board(args):
         "date": date,
         "run": args.run_url,
         "generator": "crustsmith " + (args.crustsmith_commit or "main"),
+        "kind": "levels" if args.levels else "agreement",
         "compilers": rows,
         "history": history,
     }
@@ -369,8 +419,16 @@ def topic(name, f):
 
 def issue_text(row, f, doc, reopened_from=None):
     name, kind = row["name"], f["kind"]
-    title = f"[cross-tool] {WHAT.get(kind, kind)}{topic(name, f)}"
-    if name == "cobolc":
+    levels = doc.get("kind") == "levels"
+    title = f"[{'opt-levels' if levels else 'cross-tool'}] {WHAT.get(kind, kind)}{topic(name, f)}"
+    if levels:
+        how = (f"The same program behaved differently at different optimization levels ({row['knob']}). "
+               f"It is {row['fuzzer']} seed {f['seed']}. An optimizer may not change what a program prints, so "
+               f"either a level miscompiles it or the generated code has undefined behaviour that -O0 forgives.")
+        lang = "c" if name == "cobolc" else "cobol"
+        repro = (f"Reproduce with crustsmith: `tools/cobolc-levels.sh COBOLC 1 {f['seed']} out`." if name == "cobolc" else
+                 f"Reproduce with crustsmith: `crustsmith-diff --judge repro.cbl --compiler {name} --levels all`.")
+    elif name == "cobolc":
         how = (f"Csmith {f['seed']} (csmith 2.3, default flags), built natively with "
                "`gcc -m32 -malign-double` and through cobolc, gave different results.")
         lang = "c"
@@ -383,8 +441,10 @@ def issue_text(row, f, doc, reopened_from=None):
         lang = "cobol"
         repro = (f"Reproduce with crustsmith: `crustsmith-diff --judge repro.cbl --compiler {name}` "
                  "(GnuCOBOL 3.2 `cobc` on the PATH).")
+    run = "optimization-level run" if levels else "cross-tool run"
+    board_url = "https://cobolverse.github.io/crustsmith/#levels" if levels else "https://cobolverse.github.io/#agreement"
     parts = [
-        f"crustsmith's nightly cross-tool run found this on {doc['date']}.",
+        f"crustsmith's nightly {run} found this on {doc['date']}.",
         "",
         how,
         "",
@@ -397,13 +457,14 @@ def issue_text(row, f, doc, reopened_from=None):
     if f.get("reduced_outcome"):
         parts += ["", "The reduced program's outcome: " + f["reduced_outcome"].splitlines()[0][:500] + "."]
     if name == "cobolc" and f.get("detail"):
-        parts += ["", "fuzz.sh's reason for the original program:", "", fence("", f["detail"])]
+        script = "cobolc-levels.sh" if levels else "fuzz.sh"
+        parts += ["", f"{script}'s reason for the original program:", "", fence("", f["detail"])]
     parts += ["", repro, "",
               f"Compiler commit: `{row.get('commit') or 'main'}`. Generator: {doc['generator']}.",
               f"Run: {doc['run'] or '(local)'}" ,
-              f"Board: https://cobolverse.github.io/#agreement",
+              f"Board: {board_url}",
               "",
-              f"_Filed automatically by crustsmith's nightly cross-tool run; one issue per failure signature "
+              f"_Filed automatically by crustsmith's nightly {run}; one issue per failure signature "
               f"(`{f['signature'][:120]}`). Close it when fixed: if the signature shows up again, the run opens a new issue._",
               f"<!-- cross-tool-sig: {f['key']} -->"]
     return title, "\n".join(parts)
@@ -421,7 +482,8 @@ def file_issues(args):
         repo = row["repo"]
         if not repo:
             for f in row["failures"]:
-                report.append(f"- {row['name']} seed {f['seed']}: {f['signature']} (not filed: report to GCC Bugzilla by hand)")
+                report.append(f"- {row['name']} seed {f['seed']}: {f['signature']} (not filed: "
+                              f"report to {'GCC Bugzilla' if row['name'] == 'gcobol' else row['label'] + ' upstream'} by hand)")
             continue
         existing = gh.issues_with_label(repo)  # public repositories: a dry run can look too
         new = 0
@@ -468,10 +530,13 @@ def main():
     c.add_argument("--start", type=int, required=True)
     c.add_argument("--count", type=int, required=True)
     c.add_argument("--commit")
+    c.add_argument("--levels", action="store_true", help="an optimization-level run")
+    c.add_argument("--note", help="why there are no results, for the board")
     b = sub.add_parser("board")
     b.add_argument("results", nargs="+")
     b.add_argument("--out", required=True)
     b.add_argument("--previous")
+    b.add_argument("--levels", action="store_true", help="an optimization-level run")
     b.add_argument("--run-url")
     b.add_argument("--date")
     b.add_argument("--crustsmith-commit")

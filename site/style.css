@@ -212,6 +212,18 @@ td:last-child { font-family: var(--mono); color: var(--green); }
 .small { font-size: 13px; color: var(--dim); }
 .small code { margin: 2px 0; display: inline-block; }
 
+/* optimization levels */
+.table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r); padding: 8px 14px; }
+.levels { min-width: 760px; }
+.levels tbody th { color: var(--text); font: 600 14px var(--mono); text-transform: none; letter-spacing: 0; border-top: 1px solid var(--line2); white-space: nowrap; }
+.levels thead th.num { text-transform: none; }
+.levels td { color: var(--muted); }
+.levels th, .levels td { vertical-align: baseline; }
+.levels td.num, .levels thead th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.levels td.same { color: var(--green); }
+.levels td.differ { color: var(--amber); font-weight: 700; }
+.levels td:last-child { font-family: var(--sans); color: var(--muted); }
+
 /* bugs */
 .bugs { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
 .bug { background: var(--panel); border: 1px solid var(--line2); border-left: 3px solid var(--red); border-radius: var(--r); padding: 18px; }
