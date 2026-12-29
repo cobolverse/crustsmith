@@ -375,11 +375,14 @@ impl Profile {
                 ],
                 ..Profile::default()
             }),
+            // everything but views of numeric storage as text: what a program does with a
+            // number that holds letters is GnuCOBOL's own
+            "cobasm" => Some(Profile { redefines: false, ..Profile::default() }),
             _ => None,
         }
     }
 
-    pub const NAMES: &'static [&'static str] = &["cobol2rust", "ferrobol", "ourobol"];
+    pub const NAMES: &'static [&'static str] = &["cobol2rust", "ferrobol", "ourobol", "cobasm"];
 
     /// A generator for `seed` restricted to this profile.
     pub fn generator(&self, seed: u64, statements: i32, coverage: bool) -> Cobsmith {
@@ -2869,7 +2872,8 @@ mod tests {
     #[test]
     fn tier2_forms_stay_out_when_omitted() {
         let tier2 = TIER2;
-        for p in Profile::NAMES {
+        // cobasm is the profile that has them (700 programs compared with GnuCOBOL)
+        for p in Profile::NAMES.iter().filter(|p| **p != "cobasm") {
             let prof = Profile::compat(p).unwrap();
             for f in tier2 {
                 assert!(prof.omit.contains(&f), "--compat {} keeps {:?}", p, f);
@@ -2918,6 +2922,16 @@ mod tests {
         let p = Profile::compat("ourobol").unwrap();
         let all: String = (1..=150u64).map(|s| profile_text(&p, s).to_ascii_uppercase()).collect();
         for want in ["PACKED-DECIMAL", "STRING ", "UNSTRING ", "INSPECT ", "V9"] {
+            assert!(all.contains(want), "150 seeds never emitted {:?}", want);
+        }
+    }
+
+    #[test]
+    fn cobasm_profile_is_all_but_redefines() {
+        let p = Profile::compat("cobasm").unwrap();
+        let all: String = (1..=150u64).map(|s| profile_text(&p, s).to_ascii_uppercase()).collect();
+        assert!(!all.contains("REDEFINES"));
+        for want in ["SELECT ", "SORT ", "CALL ", "PACKED-DECIMAL", "ON SIZE", "EVALUATE TRUE"] {
             assert!(all.contains(want), "150 seeds never emitted {:?}", want);
         }
     }

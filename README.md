@@ -434,6 +434,7 @@ fuzzing results are unaffected.
 | `--compat ferrobol` | `SECTION`s, `PERFORM VARYING` and tables, `PERFORM THRU` and `GO TO`, files and `SORT`, `CALL`, binary usages, class names, `ON SIZE ERROR`, `REMAINDER`, `END-STRING`/`END-UNSTRING`, `VALUE ALL`/`QUOTE`, negative literals, `SET ... TO TRUE`, the next-tier forms (`--no-tier2`); writes `S9(n)` rather than `S999` and `USAGE PACKED-DECIMAL` rather than a bare `PACKED-DECIMAL` | what ferrobol's parser accepts at 03a98c3 (2026-12-15): 100/100 programs compile |
 
 | `--compat ourobol` | files and `SORT`, `CALL`, level-88 `VALUE ... THRU`, class names, `ON SIZE ERROR`, the next-tier forms (`--no-tier2`) | ourobol (2026-12-19, with its PR 7) has `LINE SEQUENTIAL` files only and no `CALL`; it has packed and binary usages, decimals to 38 digits, quotients and the string statements |
+| `--compat cobasm` | `REDEFINES` overlays | cobasm (0.2.0) takes everything crustsmith writes. An overlay lets a program do arithmetic on letters, and what that gives is GnuCOBOL's own |
 
 The individual switches (`--no-redefines`, `--no-conditions`, `--no-sort`,
 `--no-binary`, `--no-group-occurs`, `--no-calls`, `--no-class-names`, `--no-tier2`)
