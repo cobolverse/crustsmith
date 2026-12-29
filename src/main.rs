@@ -46,7 +46,7 @@ Options:
                           'cobol2rust' = --no-redefines --no-conditions
                           --no-sort --no-binary --no-group-occurs --no-calls
                           --no-class-names --no-tier2; 'ferrobol' =
-                          ferrobol's subset
+                          ferrobol's subset; 'cobasm' = --no-redefines
                           (see README: Target compatibility)
       --no-coverage       disable coverage-guided statement weighting
       --check             run structural validation and report it
